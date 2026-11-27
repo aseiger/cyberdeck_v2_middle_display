@@ -28,6 +28,9 @@ on a 2.4" screen:
      on a round imperial rung (and stay inside its pixel allowance) at every
      zoom the view can pick; and the three GPS states must read as three
      different things -- a receiver still searching is not a missing receiver.
+  8. FIX UNCERTAINTY DISC. The blue disc must be the reported error at map
+     scale, centred on the marker, clipped to the map window, translucent
+     (it qualifies the map, it does not cover it) and cheap.
 
 Usage:  .venv/bin/python tests/test_gps_map.py [--online]
         (--online also fetches one real tile into the writable cache)
@@ -425,8 +428,55 @@ def test_display_units():
           repr(okline))
 
 
+# ── 8. fix-uncertainty disc ────────────────────────────────────────
+
+def test_accuracy_disc():
+    print("\n8. fix uncertainty disc (scaled, semi-transparent blue)")
+    mpp = gpsMap.meters_per_pixel(LAT, 17)              # ~0.87 m/px at z17
+    r30 = gpsMap.accuracy_radius_px(30.0, mpp)
+    r60 = gpsMap.accuracy_radius_px(60.0, mpp)
+    check("radius is the reported error at map scale",
+          abs(r30 - 30.0 / mpp) <= 1.0, f"30 m -> {r30} px at {mpp:.2f} m/px")
+    check("double the error, double the radius",
+          abs(r60 - 2 * r30) <= 1, f"60 m -> {r60} px vs 2x{r30}")
+    check("no reported error draws nothing",
+          gpsMap.accuracy_radius_px(0.0, mpp) == 0
+          and gpsMap.accuracy_radius_px(None, mpp) == 0)
+
+    rect = (4, 46, 232, 268)                     # map window on the 240x320 panel
+    base = (128, 128, 128)
+    cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+    img = Image.new("RGB", (240, 320), base)
+    gpsMap.draw_accuracy_disc(img, rect, r30)
+    inside = img.getpixel((cx + r30 // 2, cy))
+    ring = img.getpixel((cx + r30, cy))
+    outside = img.getpixel((cx + r30 + 4, cy))
+    check("inside the disc the tint goes blue",
+          inside[2] > inside[0] + 20 and inside != base, f"{base} -> {inside}")
+    check("ring edge reads stronger than the fill", ring[2] > inside[2],
+          f"ring {ring} vs fill {inside}")
+    check("outside the disc nothing changes", outside == base, f"{outside}")
+    check("disc is centred on the marker", img.getpixel((cx, cy)) == inside,
+          "centre is plain fill, no ring through the marker")
+
+    # A terrible fix must not wash the status header above the map window.
+    big = Image.new("RGB", (240, 320), base)
+    gpsMap.draw_accuracy_disc(big, rect, 5000)
+    check("a huge disc stays clipped to the map window",
+          all(big.getpixel((x, 20)) == base for x in range(0, 240, 7)),
+          "header strip must be untouched")
+    check("and still tints the map", big.getpixel((cx, cy)) != base)
+
+    t0 = time.perf_counter()
+    for _ in range(200):
+        gpsMap.draw_accuracy_disc(big, rect, 40)
+    ms = (time.perf_counter() - t0) / 200 * 1000
+    check("disc cost is negligible next to the SPI write", ms < 3.0,
+          f"{ms:.2f} ms per frame")
+
+
 def test_online_fetch():
-    print("\n8. online fetch (opt-in)")
+    print("\n9. online fetch (opt-in)")
     tmp = "/tmp/gpsmap-test/onlinetiles"
     tc = gpsMap.TileCache(writable=tmp, readonly=(), style="Standard-OSM",
                           workers=1, fetch_throttle=0.0, prefetch_radius=1)
@@ -487,10 +537,11 @@ def main():
     live = test_tile_source()
     test_render_cost(live)
     test_display_units()
+    test_accuracy_disc()
     if "--online" in sys.argv:
         test_online_fetch()
     else:
-        print("\n8. online fetch skipped (pass --online to try it)")
+        print("\n9. online fetch skipped (pass --online to try it)")
     print("\n" + "=" * 72)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {', '.join(FAILURES)}")

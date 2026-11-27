@@ -11,8 +11,9 @@ scrolling underneath a marker that never moves.
 ├──────────────────────────┤
 │           N              │
 │           │              │   north swings around the marker as the
-│           ▲              │   map rotates the other way
-│      (you are here)      │
+│        .─────.           │   map rotates; the blue disc is the reported
+│      (   ▲   )           │   fix uncertainty, drawn to scale, centred
+│        `─────'           │   on you, translucent so the map shows through
 │                          │
 │ ▇▇▇▇▇▇ 200 ft            │   scale bar
 └──────────────────────────┘
@@ -116,10 +117,30 @@ known offsets:
 | 270° | down | right |
 
 The canvas is one tile multiple larger than the panel diagonal so no unrotated
-edge ever enters the crop. Marker, north tick and scale bar are drawn by
-`gpsMap.draw_map_overlay()`, shared with the preview tool so the two cannot
-disagree; text gets a 1 px dark halo because OSM land is off-white and plain
-white overlays vanish into it.
+edge ever enters the crop. Marker, uncertainty disc, north tick and scale bar are
+drawn by `gpsMap.draw_map_overlay()`, shared with the preview tool so the two
+cannot disagree; text gets a 1 px dark halo because OSM land is off-white and
+plain white overlays vanish into it.
+
+### Fix uncertainty disc
+
+The receiver's reported uncertainty (`eph`, shown in the header as `+/-Nft`) is
+also drawn on the map: a blue disc of radius `pos_error_m / meters_per_pixel`,
+centred on the marker. Centred on the marker because the uncertainty is about
+*our* position — so it neither rotates with heading nor scrolls; it only changes
+size when gpsd revises the error, about once a second.
+
+It is drawn through an RGBA layer composited onto the panel image
+(`draw_accuracy_disc`), not with `ImageDraw.ellipse`, because transparency is the
+whole point: an opaque disc would hide the streets it exists to qualify. At
+alpha 62/255 a pale-land tile at `(245, 242, 236)` becomes `(195, 212, 241)` —
+obviously blue, still readable. The ring is stronger than the fill (alpha 150)
+with a dark hairline just outside it, since blue alone vanishes into pale land
+and a light outline vanishes into water.
+
+It is clipped to the map window, so a terrible fix tints the map instead of
+washing the status header above it — and a disc bigger than the screen is left
+as it is: "we do not know where you are" is the message.
 
 ## Zoom
 
@@ -145,6 +166,7 @@ changes nothing; a real slowdown re-zooms in 5.2 s.
 | render (z17 / z16 / z15) | 10.0 / 11.6 / 12.9 ms per frame average |
 | rotation alone | 9.4 ms (PIL bilinear, 512² canvas) |
 | panel full frame at 10 MHz SPI | ~123 ms → the map runs ~8 fps |
+| fix-uncertainty disc | 0.16 ms per frame (RGBA layer + masked paste) |
 | process CPU, view 4 vs view 0 | 27.8% vs 10.4% |
 
 A rotating map dirties nearly every tile, so the tile-diff optimisation buys
@@ -158,7 +180,9 @@ All in `gpsMap.py` at module level or on `TileCache.__init__`:
 `max_disk_bytes`, `prefetch_radius`, `synth_depth` / `max_synth_zoom` /
 `synth_from_zoom`, on `ZoomController` the `BANDS` / hysteresis / dwell, and for
 the display units `MPH_PER_MPS`, `FT_PER_M` and `SCALE_STEPS` (the round
-feet/miles the scale bar may pick from).
+feet/miles the scale bar may pick from). For the uncertainty disc:
+`ACCURACY_RGB`, `ACCURACY_ALPHA` (fill), `ACCURACY_EDGE_ALPHA` (ring) and
+`ACCURACY_MIN_PX` (below which it would be a dot rather than an area).
 Layout constants (`MAP_LEFT`, `MAP_TOP`) are in `lcdstats.py` next to where the
 view is created.
 

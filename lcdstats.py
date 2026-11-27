@@ -1012,6 +1012,11 @@ try:
             # ground to mean anything); line 2 satellites, reported accuracy,
             # zoom and tile-source state. Format lives in gpsMap so the preview
             # tool cannot drift from it.
+            # Reported uncertainty, in metres, used twice: as "+/-Nft" in the
+            # header and as the blue disc on the map. One read of the property
+            # so the number and the circle can never disagree.
+            pos_error_m = (gps_collector.PosErrorM
+                           if gps_collector.Connected else 0.0)
             line1, line2 = gpsMap.map_header_lines(
                 gps_fix_text,
                 sample.speed_mps if sample else 0.0,
@@ -1019,7 +1024,7 @@ try:
                 bool(sample and sample.heading_held),
                 gps_collector.SatsUsed if gps_collector.Connected else 0,
                 gps_collector.SatsVisible if gps_collector.Connected else 0,
-                gps_collector.PosErrorM if gps_collector.Connected else 0.0,
+                pos_error_m,
                 zoom, online=map_tiles.online, pending=map_tiles.pending,
                 position_ok=sample is not None)
             draw.text((LPad, 6), line1, fill=fix_color, font=SmallFont)
@@ -1047,9 +1052,11 @@ try:
                 map_tiles.set_focus(zoom, int(wx // gpsMap.TILE_SIZE),
                                     int(wy // gpsMap.TILE_SIZE))
 
-                # Marker, north tick, scale bar (shared with the preview tool).
+                # Marker, uncertainty disc, north tick, scale bar (shared with
+                # the preview tool).
                 gpsMap.draw_map_overlay(draw, sample, map_info,
-                                        (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), TinyFont)
+                                        (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), TinyFont,
+                                        image=image1, pos_error_m=pos_error_m)
 
         else:
             # Unknown view — draw a placeholder

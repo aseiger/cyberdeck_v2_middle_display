@@ -54,7 +54,7 @@ import urllib.error
 import urllib.request
 from collections import OrderedDict
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 TILE_SIZE = 256
 
@@ -748,9 +748,59 @@ def _halo_text(draw, xy, text, font, fill, halo=(0, 0, 0)):
     draw.text((x, y), text, font=font, fill=fill)
 
 
+# GPS uncertainty disc: semi-transparent blue, centred on the marker and drawn
+# under it. A plain draw.ellipse would have to pick one opaque colour and would
+# hide the streets the disc exists to qualify, so it goes through an RGBA layer.
+# Alpha is deliberately low: at ~24% the tint is obvious against pale OSM land
+# without swallowing the road you are trying to find.
+ACCURACY_RGB = (40, 120, 255)
+ACCURACY_ALPHA = 62        # 0-255 fill
+ACCURACY_EDGE_ALPHA = 150  # the ring is what the size is actually read from
+ACCURACY_MIN_PX = 2        # below this it would be a dot, not an area
+
+
+def accuracy_radius_px(pos_error_m, meters_per_pixel, min_px=ACCURACY_MIN_PX):
+    """Radius in pixels of the reported fix uncertainty.
+
+    Returns 0 when there is nothing to draw (no fix, no reported error, or a
+    resolution that was never worked out), so callers can pass whatever the
+    receiver happened to report.
+    """
+    if not pos_error_m or not meters_per_pixel or meters_per_pixel <= 0:
+        return 0
+    return max(int(min_px), int(round(float(pos_error_m) / float(meters_per_pixel))))
+
+
+def draw_accuracy_disc(image, rect, radius_px):
+    """Shade the GPS uncertainty area on the map window.
+
+    Centred on the marker -- the uncertainty is about our own position, so it
+    does not rotate with the map and does not scroll either: the map moves under
+    a disc that breathes only when gpsd revises the error (about 1 Hz).
+
+    Clipped to `rect`, so a very poor fix tints the map rather than washing the
+    status header above it. `image` is the RGB panel image; it is modified in
+    place, which is why this takes the image and not just an ImageDraw.
+    """
+    if radius_px <= 0:
+        return
+    left, top, width, height = rect
+    cx, cy = width // 2, height // 2
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    box = [cx - radius_px, cy - radius_px, cx + radius_px, cy + radius_px]
+    # Dark hairline hugging the ring: the blue alone disappears into pale land,
+    # and a light one disappears into water.
+    d.ellipse([box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1],
+              outline=(0, 0, 0, 90))
+    d.ellipse(box, fill=ACCURACY_RGB + (ACCURACY_ALPHA,),
+              outline=ACCURACY_RGB + (ACCURACY_EDGE_ALPHA,))
+    image.paste(layer, (left, top), layer)
+
+
 def draw_map_overlay(draw, sample, info, rect, tiny_font,
                      marker_color=(0, 255, 255), text_color="WHITE",
-                     north_color=(90, 90, 90)):
+                     north_color=(90, 90, 90), image=None, pos_error_m=0.0):
     """Draw the fixed screen furniture over a rendered map window.
 
     Shared by the dashboard view and tests/map_view_preview.py so the two can
@@ -762,6 +812,10 @@ def draw_map_overlay(draw, sample, info, rect, tiny_font,
       * a north tick that swings around the marker as the map rotates
       * a scale bar bottom-left
       * a "no map data" note when every tile in the window was missing
+      * if `image` (the RGB panel image) and `pos_error_m` are given, the
+        reported fix uncertainty as a semi-transparent blue disc under the
+        marker -- transparency is the point: it qualifies the map instead of
+        covering it
 
     `rect` is (left, top, width, height) of the pasted map window; `info` is
     the dict returned by MovingMap.render(); `draw` is an ImageDraw on the
@@ -770,6 +824,12 @@ def draw_map_overlay(draw, sample, info, rect, tiny_font,
     left, top, width, height = rect
     cx = left + width // 2
     cy = top + height // 2
+
+    # Uncertainty first, so the marker and the scale bar sit on top of it.
+    if image is not None:
+        draw_accuracy_disc(image, rect,
+                           accuracy_radius_px(pos_error_m,
+                                              info["meters_per_pixel"]))
 
     rad = math.radians(sample.heading)
     r = height // 2 - 18

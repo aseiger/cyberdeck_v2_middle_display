@@ -109,7 +109,8 @@ def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
     if has_pos:
         sample = gpsMap.MapSample(lat, lon, heading, speed_mps, held, False, 0.0)
         gpsMap.draw_map_overlay(draw, sample, info,
-                                (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), fonts["tiny"])
+                                (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), fonts["tiny"],
+                                image=frame, pos_error_m=err_m)
     else:
         gpsMap.draw_no_position_note(draw, (MAP_LEFT, MAP_TOP, MAP_W, MAP_H),
                                      connected, sats[0], sats[1],
@@ -123,6 +124,7 @@ def render_states(tiles, pos, zoom, fonts, out):
     lat, lon, speed_mps, track = pos
     cases = (
         ("3D fix", (True, 3, "3D"), (9, 20), 12.0),
+        ("3D, poor fix", (True, 3, "3D"), (4, 12), 60.0),
         ("live, no fix yet", (True, 1, "No Fix"), (0, 19), 0.0),
         ("nothing connected", (False, 0, "No Fix"), (0, 0), 0.0),
     )
