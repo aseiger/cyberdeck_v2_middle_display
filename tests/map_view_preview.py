@@ -122,7 +122,7 @@ def main():
         for _ in range(300):
             t += 0.1
             zoom = zc.update(speed_mps, now=t)
-    print(f"position {lat:.5f} {lon:.5f}, {speed_mps * 3.6:.0f} km/h, "
+    print(f"position {lat:.5f} {lon:.5f}, {speed_mps * gpsMap.MPH_PER_MPS:.0f} mph, "
           f"track {track}, zoom z{zoom}, online={online}")
 
     tiles = gpsMap.TileCache()

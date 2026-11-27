@@ -73,6 +73,13 @@ MISSING_TILE_RGB = (16, 20, 28)
 M_PER_DEG_LAT = 111132.0            # metres per degree of latitude (good to ~0.3%)
 EQUATOR_M_PER_DEG_LON = 111320.0    # metres per degree of longitude at the equator
 
+# The panel is read in imperial: mph, feet, miles. Everything underneath stays
+# metric — gpsd reports m/s, the dead-reckoning estimator works in metres, the
+# zoom bands are keyed on m/s — so these factors only ever apply where a number
+# reaches the screen (header speed, header accuracy, scale bar).
+MPH_PER_MPS = 2.23694
+FT_PER_M = 3.28084
+
 
 # ── Web Mercator helpers ────────────────────────────────────────────────
 
@@ -505,7 +512,7 @@ class PositionEstimator:
     ground stops meaning anything.
     """
 
-    MIN_TRACK_SPEED = 1.5       # m/s (~5 km/h): below this COG is noise
+    MIN_TRACK_SPEED = 1.5       # m/s (~3 mph): below this COG is noise
     HEADING_TAU = 0.8           # s: heading filter time constant
     MAX_EXTRAPOLATION = 3.0     # s: stop flying the last vector past a dead fix
 
@@ -700,19 +707,30 @@ class MovingMap:
                         "zoom": zoom}
 
 
-def scale_bar(meters_per_pixel, max_px=70):
-    """Pick the largest round ground distance that fits in max_px.
+# Round ground distances for the scale bar, as (metres, label), coarsest last.
+# Imperial to match the mph readout — a "200 m" bar under "63 mph" reads like
+# two different trips. Feet up to 1000, then miles; the rungs stay within ~2x
+# of each other so some round distance fits at any zoom the view can pick.
+SCALE_STEPS = (
+    (3.048, "10 ft"), (6.096, "20 ft"), (15.24, "50 ft"),
+    (30.48, "100 ft"), (60.96, "200 ft"), (152.4, "500 ft"),
+    (304.8, "1000 ft"), (804.672, "0.5 mi"), (1609.344, "1 mi"),
+    (3218.688, "2 mi"), (8046.72, "5 mi"), (16093.44, "10 mi"),
+    (32186.88, "20 mi"),
+)
 
-    Returns (pixels, label). Falls back to the smallest round distance when
-    even that does not fit (very coarse zoom), so there is always a bar.
+
+def scale_bar(meters_per_pixel, max_px=70):
+    """Pick the largest round imperial distance that fits in max_px.
+
+    Returns (pixels, label). Falls back to the smallest rung when even that
+    does not fit (very coarse zoom), so there is always a bar.
     """
-    choices = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
-    chosen = choices[0]
-    for dist in choices:
-        if dist / meters_per_pixel <= max_px:
-            chosen = dist
-    px = max(1, int(round(chosen / meters_per_pixel)))
-    label = f"{chosen} m" if chosen < 1000 else f"{chosen // 1000} km"
+    chosen_m, label = SCALE_STEPS[0]
+    for dist_m, text in SCALE_STEPS:
+        if dist_m / meters_per_pixel <= max_px:
+            chosen_m, label = dist_m, text
+    px = max(1, int(round(chosen_m / meters_per_pixel)))
     return px, label
 
 
@@ -784,6 +802,9 @@ def map_header_lines(fix_text, speed_mps, heading, heading_held,
                      online=True, pending=0):
     """The two status lines above the map, as plain strings.
 
+    Speed is mph, reported accuracy feet (see MPH_PER_MPS / FT_PER_M); both
+    arguments in are metric, like everything else in the module.
+
     Shared by the dashboard view and tests/map_view_preview.py: the format is
     what the operator learns to read at a glance, so the preview must not be
     allowed to drift from what the panel actually shows.
@@ -792,7 +813,7 @@ def map_header_lines(fix_text, speed_mps, heading, heading_held,
         hdg_text = "---"
     else:
         hdg_text = f"{heading % 360:03.0f}\u00b0" + ("H" if heading_held else "")
-    line1 = f"{fix_text}  {speed_mps * 3.6:3.0f}km/h  {hdg_text}"
+    line1 = f"{fix_text}  {speed_mps * MPH_PER_MPS:3.0f}mph  {hdg_text}"
     if not online:
         src_text = "NO NET"
     elif pending:
@@ -800,5 +821,5 @@ def map_header_lines(fix_text, speed_mps, heading, heading_held,
     else:
         src_text = "MAP OK"
     line2 = (f"{sats_used}/{sats_visible} sat "
-             f"+/-{pos_error_m:.0f}m z{zoom} {src_text}")
+             f"+/-{pos_error_m * FT_PER_M:.0f}ft z{zoom} {src_text}")
     return line1, line2

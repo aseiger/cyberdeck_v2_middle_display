@@ -5,18 +5,25 @@ filling the panel, rotated so the direction of travel always points up and
 scrolling underneath a marker that never moves.
 
 ```
-┌────────────────────────┐
-│ 3D  101km/h  337°      │  fix · ground speed · heading (H = held)
-│ 8/20 sat +/-12m z15 OK │  sats · reported accuracy · zoom · tile source
-├────────────────────────┤
-│           N            │
-│           │            │   north swings around the marker as the
-│           ▲            │   map rotates the other way
-│      (you are here)    │
-│                        │
-│ ▇▇▇▇▇▇▇ 200 m          │   scale bar
-└────────────────────────┘
+┌──────────────────────────┐
+│ 3D   63mph  337°         │  fix · ground speed (mph) · heading (H = held)
+│ 8/20 sat +/-39ft z15 OK  │  sats · accuracy (feet) · zoom · tile source
+├──────────────────────────┤
+│           N              │
+│           │              │   north swings around the marker as the
+│           ▲              │   map rotates the other way
+│      (you are here)      │
+│                          │
+│ ▇▇▇▇▇▇ 200 ft            │   scale bar
+└──────────────────────────┘
 ```
+
+**Units on screen are imperial** — mph, feet, miles. Everything underneath
+stays metric (gpsd reports m/s, the estimator integrates metres, the zoom bands
+are keyed on m/s); `MPH_PER_MPS`, `FT_PER_M` and the `SCALE_STEPS` ladder do the
+conversion at the last step, inside the two shared formatters (`map_header_lines`,
+`scale_bar`) that the preview tool also calls — so there is exactly one place a
+unit is chosen, and `tests/test_gps_map.py` §7 keeps it that way.
 
 All of it lives in `gpsMap.py`; `lcdstats.py` only lays out the header, pastes
 the window and gates the fetcher threads. Three pieces:
@@ -106,9 +113,9 @@ zoom re-requests every tile:
 
 | ground speed | zoom | ≈ resolution across the panel |
 |---|---|---|
-| < 8 m/s (~29 km/h) | z17 | 0.87 m/px → ~200 m |
-| < 20 m/s (~72 km/h) | z16 | 1.74 m/px → ~400 m |
-| ≥ 20 m/s | z15 | 3.48 m/px → ~800 m |
+| < 8 m/s (~18 mph) | z17 | 0.87 m/px → ~650 ft |
+| < 20 m/s (~45 mph) | z16 | 1.74 m/px → ~1300 ft |
+| ≥ 20 m/s | z15 | 3.48 m/px → ~1/4 mi |
 
 Zooming **out** happens within ~1 s (you want the context the moment you merge
 onto the highway). Zooming **in** waits for the speed to clear the band boundary
@@ -134,7 +141,9 @@ artificial sleep).
 All in `gpsMap.py` at module level or on `TileCache.__init__`:
 `WRITABLE_CACHE`, `READONLY_CACHES`, `OSM_URL`, `MISSING_TILE_RGB`,
 `max_disk_bytes`, `prefetch_radius`, `synth_depth` / `max_synth_zoom` /
-`synth_from_zoom`, and on `ZoomController` the `BANDS` / hysteresis / dwell.
+`synth_from_zoom`, on `ZoomController` the `BANDS` / hysteresis / dwell, and for
+the display units `MPH_PER_MPS`, `FT_PER_M` and `SCALE_STEPS` (the round
+feet/miles the scale bar may pick from).
 Layout constants (`MAP_LEFT`, `MAP_TOP`) are in `lcdstats.py` next to where the
 view is created.
 

@@ -24,6 +24,9 @@ on a 2.4" screen:
   6. FRAME COST + LOOK. Renders real cached tiles along a drive near Concord NH
      at several headings, prints ms/frame against the panel's ~123 ms full
      frame budget, and writes PNGs to /tmp for eyeballing.
+  7. DISPLAY UNITS. The panel reads mph, feet and miles; the scale bar must land
+     on a round imperial rung (and stay inside its pixel allowance) at every
+     zoom the view can pick.
 
 Usage:  .venv/bin/python tests/test_gps_map.py [--online]
         (--online also fetches one real tile into the writable cache)
@@ -149,7 +152,7 @@ def test_rotation():
 def test_smooth_scroll():
     print("\n2. smooth scroll (dead reckoning between ~1 Hz fixes)")
     est = gpsMap.PositionEstimator()
-    speed = 20.0                      # m/s (~72 km/h)
+    speed = 20.0                      # m/s (45 mph)
     t0 = 1000.0
     frames = []                       # (time, lat, lon)
     frame_dt = 0.1                    # 10 fps render loop
@@ -363,8 +366,39 @@ def test_render_cost(live):
     print(f"       contact sheet: {out}")
 
 
+# ── 7. display units ────────────────────────────────────────────────────
+
+def test_display_units():
+    print("\n7. display units (mph / feet / miles)")
+    # 20 m/s is 44.7 mph (and 72 km/h). The panel must show the mph number, and
+    # must not have picked up a stray metric conversion on the way.
+    line1, line2 = gpsMap.map_header_lines("3D", 20.0, 90.0, False,
+                                           8, 20, 12.0, 15)
+    check("speed reads in mph", "45mph" in line1, repr(line1))
+    check("no km/h anywhere on the panel",
+          "km" not in line1 and "km" not in line2, f"{line1!r} | {line2!r}")
+    # 12 m of reported accuracy is 39 ft.
+    check("accuracy reads in feet", "+/-39ft" in line2, repr(line2))
+
+    # The scale bar must pick a round imperial rung, and fit its 70 px
+    # allowance, at every zoom the speed-adaptive controller can select.
+    for zoom, expect in ((17, "200 ft"), (16, "200 ft"), (15, "500 ft")):
+        mpp = gpsMap.meters_per_pixel(LAT, zoom)
+        px, label = gpsMap.scale_bar(mpp)
+        check(f"scale bar at z{zoom} is {expect}",
+              label == expect and 1 <= px <= 70,
+              f"{label} = {px} px at {mpp:.2f} m/px")
+
+    # Coarser than any band the view uses (e.g. someone widens BANDS): still a
+    # bar, still imperial.
+    for zoom in (13, 10):
+        px, label = gpsMap.scale_bar(gpsMap.meters_per_pixel(LAT, zoom))
+        check(f"scale bar still imperial at z{zoom}",
+              px >= 1 and ("ft" in label or "mi" in label), f"{label} = {px} px")
+
+
 def test_online_fetch():
-    print("\n7. online fetch (opt-in)")
+    print("\n8. online fetch (opt-in)")
     tmp = "/tmp/gpsmap-test/onlinetiles"
     tc = gpsMap.TileCache(writable=tmp, readonly=(), style="Standard-OSM",
                           workers=1, fetch_throttle=0.0, prefetch_radius=1)
@@ -424,10 +458,11 @@ def main():
     test_zoom()
     live = test_tile_source()
     test_render_cost(live)
+    test_display_units()
     if "--online" in sys.argv:
         test_online_fetch()
     else:
-        print("\n7. online fetch skipped (pass --online to try it)")
+        print("\n8. online fetch skipped (pass --online to try it)")
     print("\n" + "=" * 72)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {', '.join(FAILURES)}")
