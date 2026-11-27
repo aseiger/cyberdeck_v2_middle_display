@@ -82,6 +82,38 @@ and a 60 s backoff after any network error instead of hammering through a dead
 zone. Tiles that keep failing get a 3-minute retry backoff so driving outside
 coverage does not spin.
 
+### What the tile field in the header claims
+
+The last field of line 2 is produced by `map_source_text()`, and it is keyed on
+**what drew this frame**, not on the queue:
+
+| on screen | fetcher | field |
+|---|---|---|
+| every tile in the window | anything | `MAP OK` |
+| some missing | downloading | `+N` (queued **plus** in-flight) |
+| some missing | in network backoff | `NO NET` |
+| some missing | nothing queued or in flight | `NO DATA` |
+| no position at all | — | `--` |
+
+It used to be `online and queue-empty → MAP OK`, which was wrong three ways, all
+of them reachable on a real drive:
+
+- a tile whose fetch **fails** leaves the queue and sits in `_failed_until` for 3
+  minutes, and `_enqueue_locked` refuses to re-queue it during that window — so
+  the queue is empty and the ground stays dark. A non-PNG reply (404 page,
+  captive portal) does not even trip the network-backoff flag, so `online` stayed
+  true: **black ground under a cheerful "MAP OK"**;
+- a job a worker has **popped** is not in `len(queue)` while it downloads, so the
+  field could read "nothing happening" during every single fetch — hence
+  `TileCache.inflight`, counted in the worker under `try/finally`;
+- the header was drawn **before** `moving_map.render()`, so it could not have
+  known what landed this frame even if it had asked. The view now renders first
+  and writes the header from the returned `tiles_have` / `tiles_want`.
+
+Note the order in the table: complete ground says `MAP OK` even with the network
+down, because tiles served from cache are exactly the outcome we want. `NO DATA`
+is also what the centre note says when *no* tile drew, so the two agree.
+
 ## 2. Motion — `PositionEstimator`
 
 gpsd delivers TPV about **1.1 Hz** on this receiver (`?WATCH` probe: 11 reports

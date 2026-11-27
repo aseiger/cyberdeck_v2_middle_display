@@ -1009,16 +1009,32 @@ try:
                 gps_collector.Connected, gps_collector.FixMode,
                 gps_collector.FixText)
 
-            # Header: line 1 fix / ground speed / heading (trailing H = the
-            # heading is being held because we are too slow for course over
-            # ground to mean anything); line 2 satellites, reported accuracy,
-            # zoom and tile-source state. Format lives in gpsMap so the preview
-            # tool cannot drift from it.
             # Reported uncertainty, in metres, used twice: as "+/-Nft" in the
             # header and as the blue disc on the map. One read of the property
             # so the number and the circle can never disagree.
             pos_error_m = (gps_collector.PosErrorM
                            if gps_collector.Connected else 0.0)
+
+            # Render the map BEFORE writing the header: the tile field has to
+            # report what actually landed in this frame, and that is not known
+            # until the mosaic has been assembled.
+            map_info = None
+            if sample is not None:
+                map_img, map_info = moving_map.render(sample.lat, sample.lon,
+                                                      sample.heading, zoom)
+                image1.paste(map_img, (MAP_LEFT, MAP_TOP))
+
+                # Tell the fetcher which tile we are over so it pulls that one
+                # first and a ring around it, and drops tiles we drove past.
+                wx, wy = gpsMap.lonlat_to_world_px(sample.lat, sample.lon, zoom)
+                map_tiles.set_focus(zoom, int(wx // gpsMap.TILE_SIZE),
+                                    int(wy // gpsMap.TILE_SIZE))
+
+            # Header: line 1 fix / ground speed / heading (trailing H = the
+            # heading is being held because we are too slow for course over
+            # ground to mean anything); line 2 satellites, reported accuracy,
+            # zoom and tile state. Format lives in gpsMap so the preview tool
+            # cannot drift from it.
             line1, line2 = gpsMap.map_header_lines(
                 gps_fix_text,
                 sample.speed_mps if sample else 0.0,
@@ -1027,8 +1043,13 @@ try:
                 gps_collector.SatsUsed if gps_collector.Connected else 0,
                 gps_collector.SatsVisible if gps_collector.Connected else 0,
                 pos_error_m,
-                zoom, online=map_tiles.online, pending=map_tiles.pending,
-                position_ok=sample is not None)
+                zoom, online=map_tiles.online,
+                # In-flight jobs are not in len(queue); count them too or the
+                # header says nothing is happening during every download.
+                pending=map_tiles.pending + map_tiles.inflight,
+                position_ok=sample is not None,
+                tiles_have=map_info["tiles_have"] if map_info else None,
+                tiles_want=map_info["tiles_want"] if map_info else None)
             draw.text((LPad, 6), line1, fill=fix_color, font=SmallFont)
             draw.text((LPad, 6 + SmallFontSize + 1), line2,
                       fill=(170, 170, 170), font=TinyFont)
@@ -1044,18 +1065,8 @@ try:
                     gps_collector.SatsVisible if gps_collector.Connected else 0,
                     SmallFont, disp.width)
             else:
-                map_img, map_info = moving_map.render(sample.lat, sample.lon,
-                                                      sample.heading, zoom)
-                image1.paste(map_img, (MAP_LEFT, MAP_TOP))
-
-                # Tell the fetcher which tile we are over so it pulls that one
-                # first and a ring around it, and drops tiles we drove past.
-                wx, wy = gpsMap.lonlat_to_world_px(sample.lat, sample.lon, zoom)
-                map_tiles.set_focus(zoom, int(wx // gpsMap.TILE_SIZE),
-                                    int(wy // gpsMap.TILE_SIZE))
-
-                # Marker, uncertainty disc, north tick, scale bar (shared with
-                # the preview tool).
+                # Marker, uncertainty disc, compass rose and scale bar (shared
+                # with the preview tool).
                 gpsMap.draw_map_overlay(draw, sample, map_info,
                                         (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), TinyFont,
                                         image=image1, pos_error_m=pos_error_m)

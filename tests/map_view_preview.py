@@ -101,7 +101,10 @@ def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
         fix_text, speed_mps if has_pos else 0.0, heading if has_pos else None,
         bool(held and has_pos), sats[0], sats[1], err_m if has_pos else 0.0, zoom,
         online=tiles.online if hasattr(tiles, "online") else True,
-        pending=tiles.pending if hasattr(tiles, "pending") else 0)
+        pending=(getattr(tiles, "pending", 0) + getattr(tiles, "inflight", 0)),
+        position_ok=has_pos,
+        tiles_have=info["tiles_have"] if has_pos else None,
+        tiles_want=info["tiles_want"] if has_pos else None)
     draw.text((8, 6), line1, fill=fix_fill, font=fonts["small"])
     draw.text((8, 6 + 18 + 1), line2, fill=(170, 170, 170), font=fonts["tiny"])
     draw.line([(0, MAP_TOP - 4), (PANEL_W, MAP_TOP - 4)], fill=(50, 50, 50), width=2)

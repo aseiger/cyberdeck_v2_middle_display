@@ -28,8 +28,9 @@ on a 2.4" screen:
      frame budget, and writes PNGs to /tmp for eyeballing.
   7. HEADER TEXT. The panel reads mph, feet and miles; the scale bar must land
      on a round imperial rung (and stay inside its pixel allowance) at every
-     zoom the view can pick; and the three GPS states must read as three
-     different things -- a receiver still searching is not a missing receiver.
+     zoom the view can pick; the three GPS states must read as three different
+     things -- a receiver still searching is not a missing receiver; and "MAP
+     OK" must mean every tile in the window actually drew.
   8. FIX UNCERTAINTY DISC. The blue disc must be the reported error at map
      scale, centred on the marker, clipped to the map window, translucent
      (it qualifies the map, it does not cover it) and cheap.
@@ -420,6 +421,17 @@ def test_tile_source():
     check("synthesised tile is memoised", again is not None
           and (time.perf_counter() - t0) * 1000 < 1.0,
           f"second read {(time.perf_counter() - t0) * 1000:.2f} ms")
+
+    # Why "queue empty" cannot mean "map complete": a tile in retry backoff is
+    # refused by _enqueue_locked, so the queue drains while the ground stays
+    # black. This is the mechanism behind the old "MAP OK over black tiles".
+    back = gpsMap.TileCache(writable=tmp + "/empty3", readonly=(), style="TestStyle")
+    back._failed_until[(z, x, y)] = time.monotonic() + 60.0     # pretend it failed
+    check("a missing tile is normally queued", back.get(z, x + 7, y) is None
+          and back.pending == 1, f"pending={back.pending}")
+    back.get(z, x, y)
+    check("a backed-off tile is NOT re-queued", back.pending == 1,
+          f"pending still {back.pending} after asking for the failed tile")
     return live
 
 
@@ -472,7 +484,7 @@ def test_render_cost(live):
 # ── 7. display units ────────────────────────────────────────────────────
 
 def test_display_units():
-    print("\n7. header text (units, scale bar, GPS state)")
+    print("\n7. header text (units, scale bar, GPS state, tile honesty)")
     # 20 m/s is 44.7 mph (and 72 km/h). The panel must show the mph number, and
     # must not have picked up a stray metric conversion on the way.
     line1, line2 = gpsMap.map_header_lines("3D", 20.0, 90.0, False,
@@ -525,6 +537,31 @@ def test_display_units():
                                         9, 20, 12.0, 15, position_ok=True)
     check("with a position it still reports the tile source", "MAP OK" in okline,
           repr(okline))
+
+    # "MAP OK" must mean the ground on screen is real map data, not merely that
+    # the fetch queue is empty: failed tiles sit in a retry backoff outside the
+    # queue, in-flight jobs are popped before they download, and a tile with no
+    # cache and no network is never queued at all. All three used to print
+    # "MAP OK" over black ground.
+    st = gpsMap.map_source_text
+    check("complete ground is OK even with the network down",
+          st(online=False, pending=0, tiles_have=9, tiles_want=9) == "MAP OK")
+    check("missing tiles with nothing queued is NOT ok",
+          st(online=True, pending=0, tiles_have=6, tiles_want=9) == "NO DATA",
+          st(online=True, pending=0, tiles_have=6, tiles_want=9))
+    check("missing tiles while downloading shows the count",
+          st(online=True, pending=3, tiles_have=6, tiles_want=9) == "+3")
+    check("missing tiles with no network says NO NET",
+          st(online=False, pending=0, tiles_have=6, tiles_want=9) == "NO NET")
+    check("partial coverage never reads MAP OK",
+          all(st(True, 0, have, 9) != "MAP OK" for have in range(9)),
+          "any tile missing must change the field")
+    # In-flight jobs are reported separately from the queue; the view adds them.
+    tc = gpsMap.TileCache(writable="/tmp/gpsmap-test/tiles", readonly=(),
+                          style="TestStyle")
+    check("cache reports in-flight separately",
+          tc.pending == 0 and tc.inflight == 0,
+          f"pending={tc.pending} inflight={tc.inflight}")
 
 
 # ── 8. fix-uncertainty disc ────────────────────────────────────────

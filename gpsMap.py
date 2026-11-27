@@ -166,6 +166,7 @@ class TileCache:
         self.failed = 0
         self.synthesized = 0               # tiles built by downsampling finer ones
         self._net_down_until = 0.0
+        self._inflight = 0                   # jobs a worker took but has not finished
         self._writes_since_sweep = 0
 
     # ── lifecycle ───────────────────────────────────────────────────────
@@ -211,6 +212,17 @@ class TileCache:
     def pending(self):
         with self._lock:
             return len(self._queue)
+
+    @property
+    def inflight(self):
+        """Jobs a worker has taken off the queue but not finished.
+
+        Reported separately from `pending` because a popped job is invisible to
+        the queue length: without this, the header could say nothing was in
+        progress while a download was actually running.
+        """
+        with self._lock:
+            return self._inflight
 
     # ── read path (render thread) ───────────────────────────────────────
 
@@ -388,48 +400,60 @@ class TileCache:
                         continue
                     if math.hypot(x - focus[1], y - focus[2]) > self._prefetch_radius + 2:
                         continue
-            if self._stop.wait(self._fetch_throttle):
-                return
-            # Coarse zooms: build them here rather than in render(), so the
-            # one-off downsample cost lands on a background thread and the
-            # first frames after a zoom change are not the slow ones. This is
-            # also what keeps zooming out working with no network at all, so
-            # it must come before the online check.
-            if zoom < self._synth_from_zoom:
-                synth = self._synthesize(zoom, x, y)
-                if synth is not None:
-                    self._remember((zoom, x, y), synth)
-                    with self._lock:
-                        self.synthesized += 1
-                    continue
-            if not self.online:
-                continue
+            # In progress from here on. A popped job is invisible to
+            # len(queue), so without this counter the header could claim nothing
+            # was happening while a download was actually running.
+            with self._lock:
+                self._inflight += 1
             try:
-                ok = self._fetch(zoom, x, y)
-            except Exception:               # never let one bad tile kill the fetcher
-                logging.exception("tile fetch crashed for z%s/%s/%s", zoom, x, y)
-                ok = False
-            if ok:
-                img = self._decode(self._local_path(zoom, x, y))
-                if img is not None:
-                    self._remember((zoom, x, y), img)
-                with self._lock:
-                    self.fetched += 1
-                    self._writes_since_sweep += 1
-                    sweep = self._writes_since_sweep >= 32
+                if self._stop.wait(self._fetch_throttle):
+                    return
+                # Coarse zooms: build them here rather than in render(), so the
+                # one-off downsample cost lands on a background thread and the
+                # first frames after a zoom change are not the slow ones. This is
+                # also what keeps zooming out working with no network at all, so
+                # it must come before the online check.
+                if zoom < self._synth_from_zoom:
+                    synth = self._synthesize(zoom, x, y)
+                    if synth is not None:
+                        self._remember((zoom, x, y), synth)
+                        with self._lock:
+                            self.synthesized += 1
+                        continue
+                if not self.online:
+                    continue
+                try:
+                    ok = self._fetch(zoom, x, y)
+                except Exception:               # never let one bad tile kill the fetcher
+                    logging.exception("tile fetch crashed for z%s/%s/%s", zoom, x, y)
+                    ok = False
+                if ok:
+                    img = self._decode(self._local_path(zoom, x, y))
+                    if img is not None:
+                        self._remember((zoom, x, y), img)
+                    with self._lock:
+                        self.fetched += 1
+                        self._writes_since_sweep += 1
+                        sweep = self._writes_since_sweep >= 32
+                        if sweep:
+                            self._writes_since_sweep = 0
                     if sweep:
-                        self._writes_since_sweep = 0
-                if sweep:
-                    self._sweep_disk()
-            else:
+                        self._sweep_disk()
+                else:
+                    with self._lock:
+                        self.failed += 1
+                        # Retry backoff: this tile leaves the queue, so "queue
+                        # empty" stops meaning "map complete" -- which is why the
+                        # header asks about coverage instead (map_source_text).
+                        self._failed_until[(zoom, x, y)] = (time.monotonic()
+                                                            + self._fail_backoff)
+                        if len(self._failed_until) > 512:
+                            now = time.monotonic()
+                            self._failed_until = {k: v for k, v in self._failed_until.items()
+                                                  if v > now}
+            finally:
                 with self._lock:
-                    self.failed += 1
-                    self._failed_until[(zoom, x, y)] = (time.monotonic()
-                                                        + self._fail_backoff)
-                    if len(self._failed_until) > 512:
-                        now = time.monotonic()
-                        self._failed_until = {k: v for k, v in self._failed_until.items()
-                                              if v > now}
+                    self._inflight -= 1
 
     def _fetch(self, zoom, x, y):
         n = 2 ** zoom
@@ -1013,9 +1037,47 @@ def gps_state_text(connected, fix_mode, fix_text="No Fix"):
     return "Acquiring", "YELLOW"
 
 
+def map_source_text(online=True, pending=0, tiles_have=None, tiles_want=None):
+    """The tile field at the end of header line 2.
+
+    "MAP OK" has to mean *the ground on screen is real map data*. It used to
+    mean only "the fetcher is online and its queue is empty", which was a lie
+    three ways:
+
+      * a tile whose download failed leaves the queue and sits in a retry
+        backoff -- and a non-PNG reply (a 404 page, a captive portal) does not
+        even trip the network-backoff flag;
+      * a job a worker has popped is not in len(queue) while it downloads;
+      * a tile outside the offline set with no network will never be queued by
+        anything but the next render.
+
+    All three showed black ground under a cheerful "MAP OK". So coverage wins:
+    if every tile in the window drew, the map is fine whatever the network is up
+    to -- tiles served from cache are exactly what we want.
+
+    With no coverage figures (tiles_have/want omitted) it falls back to the old
+    queue-only reading, so callers that cannot know still get something sane.
+    """
+    if tiles_have is not None and tiles_want:
+        if tiles_have >= tiles_want:
+            return "MAP OK"
+        if not online:
+            return "NO NET"
+        if pending:
+            return f"+{pending}"
+        # Ground missing and nothing in progress or queued: failed and backing
+        # off, outside the tile source's coverage, or offline with no cache for
+        # here. Says so instead of claiming success.
+        return "NO DATA"
+    if not online:
+        return "NO NET"
+    return f"+{pending}" if pending else "MAP OK"
+
+
 def map_header_lines(fix_text, speed_mps, heading, heading_held,
                      sats_used, sats_visible, pos_error_m, zoom,
-                     online=True, pending=0, position_ok=True):
+                     online=True, pending=0, position_ok=True,
+                     tiles_have=None, tiles_want=None):
     """The two status lines above the map, as plain strings.
 
     Speed is mph, reported accuracy feet (see MPH_PER_MPS / FT_PER_M); both
@@ -1034,12 +1096,9 @@ def map_header_lines(fix_text, speed_mps, heading, heading_held,
         # No position means no map, so the tile source is not information --
         # "MAP OK" printed beside a blank rectangle is just wrong.
         src_text = "--"
-    elif not online:
-        src_text = "NO NET"
-    elif pending:
-        src_text = f"+{pending}"
     else:
-        src_text = "MAP OK"
+        src_text = map_source_text(online=online, pending=pending,
+                                   tiles_have=tiles_have, tiles_want=tiles_want)
     line2 = (f"{sats_used}/{sats_visible} sat "
              f"+/-{pos_error_m * FT_PER_M:.0f}ft z{zoom} {src_text}")
     return line1, line2
