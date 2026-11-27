@@ -9,11 +9,11 @@ scrolling underneath a marker that never moves.
 │ 3D   63mph  337°         │  fix · ground speed (mph) · heading (H = held)
 │ 8/20 sat +/-39ft z15 OK  │  sats · accuracy (feet) · zoom · tile source
 ├──────────────────────────┤
-│           N              │
-│           │              │   north swings around the marker as the
-│        .─────.           │   map rotates; the blue disc is the reported
-│      (   ▲   )           │   fix uncertainty, drawn to scale, centred
-│        `─────'           │   on you, translucent so the map shows through
+│         N                │
+│      .--|--.             │   compass rose swings as the map rotates,
+│    W-( ▲ )-E             │   north in red; a translucent blue disc of
+│      `--|--'             │   the fix uncertainty sits under the marker
+│         S                │
 │                          │
 │ ▇▇▇▇▇▇ 200 ft            │   scale bar
 └──────────────────────────┘
@@ -117,10 +117,25 @@ known offsets:
 | 270° | down | right |
 
 The canvas is one tile multiple larger than the panel diagonal so no unrotated
-edge ever enters the crop. Marker, uncertainty disc, north tick and scale bar are
-drawn by `gpsMap.draw_map_overlay()`, shared with the preview tool so the two
+edge ever enters the crop. Marker, uncertainty disc, compass rose and scale bar
+are drawn by `gpsMap.draw_map_overlay()`, shared with the preview tool so the two
 cannot disagree; text gets a 1 px dark halo because OSM land is off-white and
 plain white overlays vanish into it.
+
+### Compass rose
+
+Four cardinal letters on a faint ring that swings around the marker as the map
+rotates, with short intercardinal ticks so it reads as an instrument rather than
+four stray characters, and north in red because that is the question the rose
+actually gets asked. There is deliberately **no spoke** from the centre: with
+four labels the orientation is legible everywhere, and a line across the map only
+hides the road you are on.
+
+The radius is `ROSE_RADIUS_FRACTION` (0.62) of the *smaller* half-dimension —
+71 px on this window — so the labels reach 90 px of the 116 available
+horizontally. The old north tick used `height // 2 - 18`, which is wider than the
+window is once heading points east or west, so "N" was clipped by the screen edge
+half the time.
 
 ### Fix uncertainty disc
 
@@ -215,7 +230,9 @@ All in `gpsMap.py` at module level or on `TileCache.__init__`:
 `synth_from_zoom`, on `ZoomController` the `BANDS` / hysteresis / dwell and the
 accuracy floor `MAX_DISC_PX` / `ACCURACY_HYSTERESIS`, and for
 the display units `MPH_PER_MPS`, `FT_PER_M` and `SCALE_STEPS` (the round
-feet/miles the scale bar may pick from). For the uncertainty disc:
+feet/miles the scale bar may pick from). For the compass rose:
+`ROSE_RADIUS_FRACTION`, `ROSE_LABEL_CLEARANCE_PX`, `ROSE_NORTH_RGB`,
+`ROSE_CARD_RGB`, `ROSE_RING_RGB`. For the uncertainty disc:
 `ACCURACY_RGB`, `ACCURACY_ALPHA` (fill), `ACCURACY_EDGE_ALPHA` (ring) and
 `ACCURACY_MIN_PX` (below which it would be a dot rather than an area).
 Layout constants (`MAP_LEFT`, `MAP_TOP`) are in `lcdstats.py` next to where the

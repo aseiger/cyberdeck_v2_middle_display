@@ -11,6 +11,8 @@ on a 2.4" screen:
      centre when heading is 90, and a feature due north must end up to the
      LEFT when heading is 90. This pins PIL's rotate() direction down; if the
      sign is ever flipped the map would swing the wrong way on every turn.
+     The compass rose (N/E/S/W) is checked against the same convention, and
+     sized so its labels cannot leave the panel.
   2. SMOOTH SCROLL. gpsd fixes land ~1 Hz. Dead reckoning must turn that into
      even per-frame motion (no 1 s stall then a jump) and still land on the
      right ground distance after a few seconds.
@@ -149,6 +151,40 @@ def test_rotation():
             ok = dx > 25 and abs(dy) < 25
         check(f"heading {heading:>3}: landmark {expect}",
               ok, f"offset from centre ({dx:+.0f}, {dy:+.0f}) px")
+
+    # The compass rose has to agree with the map it sits on: N is wherever
+    # "not east" is, and all four letters must stay inside the panel.
+    def card(heading, label):
+        for name, dx, dy in gpsMap.compass_points(heading, 100.0):
+            if name == label:
+                return dx, dy
+        raise AssertionError(f"no {label}")
+
+    rose_cases = [
+        (0,   "N", "up"), (0,   "E", "right"),
+        (90,  "N", "left"), (90,  "E", "up"),      # travelling east: north is left
+        (180, "N", "down"), (180, "E", "left"),   # travelling south: east is left
+        (270, "N", "right"), (270, "W", "up"),     # travelling west: north is right
+    ]
+    for heading, label, expect in rose_cases:
+        dx, dy = card(heading, label)
+        ok = ((expect == "up" and dy < -60 and abs(dx) < 40) or
+              (expect == "down" and dy > 60 and abs(dx) < 40) or
+              (expect == "left" and dx < -60 and abs(dy) < 40) or
+              (expect == "right" and dx > 60 and abs(dy) < 40))
+        check(f"rose: heading {heading:>3} puts {label} {expect}", ok,
+              f"offset ({dx:+.0f}, {dy:+.0f}) px")
+
+    # Labels sit outside the ring, so size the ring off the smaller half-
+    # dimension: the old tick used height//2 - 18 and ran off the side of the
+    # panel whenever heading pointed east or west.
+    win_w, win_h = 232, 268
+    r = gpsMap.rose_radius_px(win_w, win_h)
+    reach = r + gpsMap.ROSE_LABEL_CLEARANCE_PX + 5      # 5 px: half a wide glyph
+    check("the whole rose stays inside the map window",
+          reach <= min(win_w, win_h) // 2,
+          f"radius {r} px, labels reach {reach} px of "
+          f"{min(win_w, win_h) // 2} available")
 
 
 # ── 2. smooth scroll between 1 Hz fixes ─────────────────────────────────

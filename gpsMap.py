@@ -782,18 +782,82 @@ def scale_bar(meters_per_pixel, max_px=70):
     return px, label
 
 
-def _halo_text(draw, xy, text, font, fill, halo=(0, 0, 0)):
+def _halo_text(draw, xy, text, font, fill, halo=(0, 0, 0), anchor=None):
     """Text with a 1 px dark outline.
 
     OSM tiles are mostly pale (land is off-white), so plain white overlays
     vanish; a dark halo keeps them readable over both land and water.
+    `anchor` is passed to PIL ("mm" centres the glyph on xy) so callers that
+    place text around a circle do not have to measure it themselves.
     """
     x, y = xy
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
             if dx or dy:
-                draw.text((x + dx, y + dy), text, font=font, fill=halo)
-    draw.text((x, y), text, font=font, fill=fill)
+                draw.text((x + dx, y + dy), text, font=font, fill=halo,
+                          anchor=anchor)
+    draw.text((x, y), text, font=font, fill=fill, anchor=anchor)
+
+
+# Compass rose: cardinal letters on a faint ring that swings around the marker
+# as the map rotates. The radius is a fraction of the *smaller* window half so
+# the labels cannot run off the side of the panel -- the old north tick used
+# height//2 - 18, which is wider than the window is once heading points east or
+# west, so "N" was clipped at the screen edge half the time.
+ROSE_RADIUS_FRACTION = 0.62   # of the smaller half-dimension, leaving room for labels
+ROSE_LABEL_CLEARANCE_PX = 14  # letters sit this far outside the ring
+ROSE_NORTH_RGB = (255, 96, 96)    # north is the one you actually read
+ROSE_CARD_RGB = (235, 235, 235)
+ROSE_RING_RGB = (105, 105, 105)
+CARDINALS = ((0, "N"), (90, "E"), (180, "S"), (270, "W"))
+
+
+def rose_radius_px(width, height):
+    """Radius of the compass ring for a map window, in pixels."""
+    return int(min(width, height) // 2 * ROSE_RADIUS_FRACTION)
+
+
+def compass_points(heading, radius):
+    """Screen offsets of N, E, S, W for a map rotated so `heading` is up.
+
+    A compass bearing B lands at screen angle (B - heading): with the map
+    heading-up, north is wherever "not east" is. Same convention as
+    MovingMap.render(), and checked against it in tests/test_gps_map.py §1.
+    """
+    out = []
+    for bearing, label in CARDINALS:
+        a = math.radians(bearing - heading)
+        out.append((label, radius * math.sin(a), -radius * math.cos(a)))
+    return out
+
+
+def draw_compass_rose(draw, cx, cy, radius, heading, tiny_font,
+                      ring_color=ROSE_RING_RGB, card_color=ROSE_CARD_RGB,
+                      north_color=ROSE_NORTH_RGB):
+    """Draw the cardinal ring around the marker.
+
+    Ring + four cardinal ticks and letters, with short intercardinal ticks so
+    the dial reads as an instrument rather than four stray characters. North is
+    red because that is the one question the rose gets asked. No spoke from the
+    centre: with four labels the orientation is legible everywhere, and a line
+    across the map only hides the road you are on.
+    """
+    draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+                 outline=ring_color)
+    for bearing in range(45, 360, 90):          # minor ticks, inside the ring
+        a = math.radians(bearing - heading)
+        dx, dy = math.sin(a), -math.cos(a)
+        draw.line([(cx + dx * (radius - 5), cy + dy * (radius - 5)),
+                   (cx + dx * radius, cy + dy * radius)], fill=ring_color)
+    for label, dx, dy in compass_points(heading, radius):
+        # Cardinal tick straddles the ring, so the letter is not floating.
+        ux, uy = dx / radius, dy / radius
+        draw.line([(cx + ux * (radius - 7), cy + uy * (radius - 7)),
+                   (cx + ux * (radius + 5), cy + uy * (radius + 5))],
+                  fill=north_color if label == "N" else ring_color, width=1)
+        lx, ly = cx + dx + ux * ROSE_LABEL_CLEARANCE_PX, cy + dy + uy * ROSE_LABEL_CLEARANCE_PX
+        _halo_text(draw, (lx, ly), label, tiny_font,
+                   north_color if label == "N" else card_color, anchor="mm")
 
 
 # GPS uncertainty disc: semi-transparent blue, centred on the marker and drawn
@@ -848,7 +912,7 @@ def draw_accuracy_disc(image, rect, radius_px):
 
 def draw_map_overlay(draw, sample, info, rect, tiny_font,
                      marker_color=(0, 255, 255), text_color="WHITE",
-                     north_color=(90, 90, 90), image=None, pos_error_m=0.0):
+                     rose_color=ROSE_RING_RGB, image=None, pos_error_m=0.0):
     """Draw the fixed screen furniture over a rendered map window.
 
     Shared by the dashboard view and tests/map_view_preview.py so the two can
@@ -857,7 +921,8 @@ def draw_map_overlay(draw, sample, info, rect, tiny_font,
       * vehicle marker at the exact centre of `rect`, pointing up (up is the
         direction of travel, because the map was rotated by -heading... i.e.
         rotated so heading is up)
-      * a north tick that swings around the marker as the map rotates
+      * a compass rose -- N/E/S/W on a faint ring that swings around the marker
+        as the map rotates (see draw_compass_rose)
       * a scale bar bottom-left
       * a "no map data" note when every tile in the window was missing
       * if `image` (the RGB panel image) and `pos_error_m` are given, the
@@ -879,12 +944,9 @@ def draw_map_overlay(draw, sample, info, rect, tiny_font,
                            accuracy_radius_px(pos_error_m,
                                               info["meters_per_pixel"]))
 
-    rad = math.radians(sample.heading)
-    r = height // 2 - 18
-    n_x = cx - r * math.sin(rad)      # north sits at screen bearing -heading
-    n_y = cy - r * math.cos(rad)
-    draw.line([(cx, cy), (n_x, n_y)], fill=north_color, width=1)
-    _halo_text(draw, (n_x - 4, n_y - 16), "N", tiny_font, "WHITE")
+    # Rose first, so the marker covers the ring where they would overlap.
+    draw_compass_rose(draw, cx, cy, rose_radius_px(width, height),
+                      sample.heading, tiny_font, ring_color=rose_color)
 
     draw.polygon([(cx, cy - 11), (cx - 9, cy + 10), (cx + 9, cy + 10)],
                  fill=marker_color, outline=(10, 10, 10))
