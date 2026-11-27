@@ -119,8 +119,8 @@ def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
     return frame, info
 
 
-def render_states(tiles, pos, zoom, fonts, out):
-    """The three GPS states side by side -- what the panel shows for each."""
+def render_states(tiles, pos, fonts, out):
+    """The GPS states side by side -- each at the zoom its own fix allows."""
     lat, lon, speed_mps, track = pos
     cases = (
         ("3D fix", (True, 3, "3D"), (9, 20), 12.0),
@@ -133,11 +133,19 @@ def render_states(tiles, pos, zoom, fonts, out):
                               PANEL_H + 18), (0, 0, 0))
     d = ImageDraw.Draw(sheet)
     for i, (label, state, sats, err) in enumerate(cases):
-        frame, _ = render_frame(tiles, lat, lon, track, speed_mps, zoom, fonts,
-                                sats=sats, err_m=err, gps_state=state)
+        # Settle the zoom the way the view does, including the accuracy floor,
+        # so a poor-fix panel is shown at the zoom the deck would actually pick.
+        zc = gpsMap.ZoomController()
+        tt = 0.0
+        for _ in range(300):
+            tt += 0.1
+            case_zoom = zc.update(speed_mps, now=tt, pos_error_m=err, lat=lat)
+        frame, _ = render_frame(tiles, lat, lon, track, speed_mps, case_zoom,
+                                fonts, sats=sats, err_m=err, gps_state=state)
         x = i * (PANEL_W + gap)
         sheet.paste(frame, (x, 18))
-        d.text((x + 4, 3), label, fill=(255, 255, 0), font=fonts["tiny"])
+        d.text((x + 4, 3), f"{label} · z{case_zoom}", fill=(255, 255, 0),
+               font=fonts["tiny"])
     os.makedirs(os.path.dirname(out), exist_ok=True)
     sheet.save(out)
     print(f"saved: {out}")
@@ -182,7 +190,7 @@ def main():
 
     if "--states" in sys.argv:
         # No fix needed to check the wording: renders all three GPS states.
-        render_states(tiles, (lat, lon, speed_mps, track), zoom, fonts,
+        render_states(tiles, (lat, lon, speed_mps, track), fonts,
                       "/tmp/gpsmap-test/gps-states.png")
         if online:
             tiles.stop()

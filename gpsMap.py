@@ -594,12 +594,30 @@ class ZoomController:
     you get on the highway. Zooming in waits for the speed to clear the band
     boundary decisively and stay there, so crawling through a slow patch does
     not thrash the tile pyramid.
+
+    The second input is position uncertainty. If the accuracy disc would be
+    bigger than MAX_DISC_PX at the current zoom, the view is drawing detail
+    finer than the fix can support -- a 60 m error at z17 is a disc half the
+    screen, which is a map of nowhere. So the fix caps how far in the view may
+    go, and pulls it out on its own when a bad fix arrives at a speed that
+    would otherwise hold a fine view.
     """
 
     BANDS = ((8.0, 17), (20.0, 16), (float("inf"), 15))
     HYSTERESIS_MPS = 1.5
     DWELL_IN = 5.0      # s a zoom-in must be wanted before it happens
     DWELL_OUT = 1.0     # s for a zoom-out
+
+    # Accuracy floor. 48 px radius is about 40% of the panel width across:
+    # beyond that the bubble is the most prominent thing on the screen and the
+    # streets are decoration. Deliberately coarse -- this receiver reports
+    # 20-26 m on a normal fix, ~30 px at z17, so healthy GPS never moves the
+    # zoom.
+    MAX_DISC_PX = 48
+    # Going back to a finer view needs the disc comfortably inside the limit:
+    # eph wanders by tens of percent between fixes and would otherwise walk the
+    # zoom in and out by itself.
+    ACCURACY_HYSTERESIS = 1.5
 
     def __init__(self, initial=17):
         self._zoom = int(initial)
@@ -616,11 +634,41 @@ class ZoomController:
                 return zoom
         return self.BANDS[-1][1]
 
-    def update(self, speed_mps, now=None):
+    def accuracy_zoom(self, pos_error_m, lat, limit=None):
+        """Finest zoom whose uncertainty disc fits `limit` pixels.
+
+        Walks the band ladder from finest down and stops at the first zoom where
+        the reported error draws acceptably small. Never coarser than the
+        coarsest band: below z15 the offline tile set has nothing to synthesise
+        from (synth_depth is 2 levels), so going further would trade a big
+        bubble for a blank screen.
+
+        Returns the finest band when there is no reported error -- absence of a
+        number must not pin the view out.
+        """
+        bands = sorted({z for _, z in self.BANDS}, reverse=True)
+        if not pos_error_m or pos_error_m <= 0 or lat is None:
+            return bands[0]
+        limit = self.MAX_DISC_PX if limit is None else limit
+        for zoom in bands:
+            if accuracy_radius_px(pos_error_m, meters_per_pixel(lat, zoom)) <= limit:
+                return zoom
+        return bands[-1]
+
+    def update(self, speed_mps, now=None, pos_error_m=0.0, lat=None):
         if now is None:
             now = time.monotonic()
         speed = float(speed_mps or 0.0)
         wanted = self._band_for(speed)
+        # The fix caps how far in the view may go. min(), because a higher zoom
+        # number is finer detail.
+        allowed = self.accuracy_zoom(pos_error_m, lat)
+        if allowed > self._zoom:
+            # That would be a zoom-in on accuracy grounds: insist on the
+            # stricter limit, so eph noise cannot creep the view in.
+            allowed = self.accuracy_zoom(
+                pos_error_m, lat, limit=self.MAX_DISC_PX / self.ACCURACY_HYSTERESIS)
+        wanted = min(wanted, allowed)
         if wanted > self._zoom and speed > self._upper_bound(wanted) - self.HYSTERESIS_MPS:
             # Would zoom in, but not decisively slower than the band below it.
             wanted = self._zoom

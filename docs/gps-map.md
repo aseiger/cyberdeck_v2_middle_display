@@ -153,11 +153,45 @@ zoom re-requests every tile:
 | < 20 m/s (~45 mph) | z16 | 1.74 m/px → ~1300 ft |
 | ≥ 20 m/s | z15 | 3.48 m/px → ~1/4 mi |
 
+(Values at ~43°N; resolution is `156543 · cos(lat) / 2^z`, so it is a few percent
+finer in Florida and coarser in Maine.)
+
 Zooming **out** happens within ~1 s (you want the context the moment you merge
 onto the highway). Zooming **in** waits for the speed to clear the band boundary
 by 1.5 m/s *and* hold for 5 s, so crawling through a slow patch does not thrash
 the tile pyramid. Measured: dithering ±0.6 m/s around the 8 m/s boundary for 6 s
 changes nothing; a real slowdown re-zooms in 5.2 s.
+
+### Accuracy floor
+
+Speed says how much ground you need to see; the fix says how well you know where
+on it you are. The view may not show detail finer than the fix supports, so the
+fix sets a ceiling: `accuracy_zoom()` walks the bands from finest down and picks
+the first zoom where the uncertainty disc would be no bigger than
+`MAX_DISC_PX` (48 px radius, ~40% of the panel width), and the controller takes
+`min(speed_zoom, accuracy_zoom)`. A bad fix therefore pulls the view **out** on
+its own, even at a speed that would otherwise hold a fine one.
+
+| reported error | disc at z17 | zoom it allows |
+|---|---|---|
+| ≤ 43 m (~140 ft) | ≤ 48 px | z17 — a normal fix here reports 20–26 m, so healthy GPS never moves the zoom |
+| 43–87 m (~285 ft) | 49–99 px | z16 |
+| 87–174 m (~570 ft) | — | z15 |
+| > 174 m | — | z15, and the disc is allowed to be big |
+
+Two guards keep this from becoming its own source of flicker:
+
+- **Coming back in needs margin.** Zooming in requires the disc under
+  `MAX_DISC_PX / ACCURACY_HYSTERESIS` (32 px), not merely under 48, because eph
+  wanders by tens of percent between fixes. Plus the usual 5 s dwell.
+- **z15 is a hard floor.** Below it the offline tile set has nothing to
+  synthesise from (`synth_depth` is 2 levels above the cached z17), so zooming
+  further out would trade a big bubble for a blank screen. A 400 m error gets a
+  disc filling the map instead — which is the honest answer.
+
+Measured in `tests/test_gps_map.py` §4: a 60 m error at town speed reaches z16 in
+1.2 s; a 400 m error stops at z15; eph dithering 36↔48 m on the boundary for 40 s
+changes nothing; and when the error drops to 10 m the view goes back to z17.
 
 ## Cost
 
@@ -178,7 +212,8 @@ artificial sleep).
 All in `gpsMap.py` at module level or on `TileCache.__init__`:
 `WRITABLE_CACHE`, `READONLY_CACHES`, `OSM_URL`, `MISSING_TILE_RGB`,
 `max_disk_bytes`, `prefetch_radius`, `synth_depth` / `max_synth_zoom` /
-`synth_from_zoom`, on `ZoomController` the `BANDS` / hysteresis / dwell, and for
+`synth_from_zoom`, on `ZoomController` the `BANDS` / hysteresis / dwell and the
+accuracy floor `MAX_DISC_PX` / `ACCURACY_HYSTERESIS`, and for
 the display units `MPH_PER_MPS`, `FT_PER_M` and `SCALE_STEPS` (the round
 feet/miles the scale bar may pick from). For the uncertainty disc:
 `ACCURACY_RGB`, `ACCURACY_ALPHA` (fill), `ACCURACY_EDGE_ALPHA` (ring) and

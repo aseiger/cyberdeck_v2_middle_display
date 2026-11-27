@@ -629,7 +629,9 @@ try:
         if gps_collector.Connected and gps_collector.FixMode >= 2:
             map_est.update(gps_collector.Latitude, gps_collector.Longitude,
                            gps_collector.SpeedMPS, gps_collector.Track)
-            map_zoom.update(gps_collector.SpeedMPS)
+            map_zoom.update(gps_collector.SpeedMPS,
+                            pos_error_m=gps_collector.PosErrorM,
+                            lat=gps_collector.Latitude)
 
         # Apply fluid events queued by applet clients (perturb / reset)
         for ev in ipc_server.drain_fluid_events():

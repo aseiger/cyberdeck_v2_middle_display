@@ -234,7 +234,7 @@ def test_heading_hold():
 # ── 4. zoom hysteresis ──────────────────────────────────────────────────
 
 def test_zoom():
-    print("\n4. speed-adaptive zoom")
+    print("\n4. zoom: speed bands, then the accuracy floor")
     zc = gpsMap.ZoomController(initial=17)
     # Dither around the 8 m/s boundary: must not thrash.
     t = 0.0
@@ -261,6 +261,65 @@ def test_zoom():
         if z == 17:
             break
     check("zooms back in when slow", z == 17, f"after {(i + 1) * 0.1:.1f} s below the band")
+
+    # ── accuracy floor ───────────────────────────────────────────────────
+    # A fix worse than the detail being drawn must pull the view out: a 60 m
+    # error at z17 is a disc half the screen, which is a map of nowhere.
+    r17 = gpsMap.accuracy_radius_px(60.0, gpsMap.meters_per_pixel(LAT, 17))
+    check("the trigger really is a huge disc", r17 > gpsMap.ZoomController.MAX_DISC_PX,
+          f"60 m at z17 = {r17} px radius (limit {gpsMap.ZoomController.MAX_DISC_PX})")
+
+    zc = gpsMap.ZoomController(initial=17)
+    t = 0.0
+    for _ in range(100):                       # town speed: speed alone wants z17
+        t += 0.1
+        z = zc.update(5.0, now=t, pos_error_m=12.0, lat=LAT)
+    check("a good fix leaves the speed zoom alone", z == 17,
+          f"z{z} at 5 m/s with a 12 m fix "
+          f"(disc {gpsMap.accuracy_radius_px(12.0, gpsMap.meters_per_pixel(LAT, 17))} px)")
+
+    zc = gpsMap.ZoomController(initial=17)
+    for i in range(100):
+        t += 0.1
+        z = zc.update(5.0, now=t, pos_error_m=60.0, lat=LAT)
+        if z != 17:
+            break
+    check("a poor fix zooms out without being asked",
+          z == 16, f"reached z{z} after {(i + 1) * 0.1:.1f} s of 60 m error at town speed")
+
+    # Never coarser than the coarsest band: below it the offline tiles cannot be
+    # synthesised (synth_depth is 2 levels), so the cure would be a blank screen.
+    zc = gpsMap.ZoomController(initial=17)
+    for _ in range(100):
+        t += 0.1
+        z = zc.update(5.0, now=t, pos_error_m=400.0, lat=LAT)
+    floor = min(bz for _, bz in gpsMap.ZoomController.BANDS)
+    check("never zooms past the tile-synthesis floor", z == floor,
+          f"z{z} with a 400 m fix, floor is z{floor}")
+
+    # eph wanders tens of percent between fixes; that must not walk the zoom.
+    zc2 = gpsMap.ZoomController(initial=17)
+    for _ in range(60):                        # settle on a poor fix
+        t += 0.1
+        zc2.update(5.0, now=t, pos_error_m=60.0, lat=LAT)
+    seen = set()
+    for i in range(400):
+        t += 0.1
+        seen.add(zc2.update(5.0, now=t, pos_error_m=36.0 if i % 2 else 48.0, lat=LAT))
+    check("eph dither on the accuracy boundary does not thrash", seen == {16},
+          f"zooms seen: {sorted(seen)}")
+
+    for _ in range(200):                       # fix improves to 10 m
+        t += 0.1
+        z = zc2.update(5.0, now=t, pos_error_m=10.0, lat=LAT)
+        if z == 17:
+            break
+    check("zooms back in once the fix improves", z == 17,
+          f"z{z} after the error dropped to 10 m")
+
+    check("no reported error constrains nothing",
+          gpsMap.ZoomController().accuracy_zoom(0.0, LAT) == 17
+          and gpsMap.ZoomController().accuracy_zoom(None, LAT) == 17)
 
 
 # ── 5. tile source, offline ─────────────────────────────────────────────
