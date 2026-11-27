@@ -78,12 +78,14 @@ def live_position():
 
 def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
                  sats=(8, 20), err_m=12.0, held=False,
-                 gps_state=(True, 3, "3D")):
+                 gps_state=(True, 3, "3D"), battery_pct=78.0):
     """One full-panel frame of view 4.
 
     `gps_state` is (connected, fix_mode, fix_text) and drives both the header
     word and whether the map window shows tiles at all -- the same three states
     the panel has, so the acquiring/no-GPS screens can be eyeballed indoors.
+    `battery_pct` is the top-right readout; None draws nothing, as on a deck
+    with no INA219.
     """
     connected, fix_mode, _ = gps_state
     has_pos = connected and fix_mode >= 2
@@ -108,6 +110,7 @@ def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
     draw.text((8, 6), line1, fill=fix_fill, font=fonts["small"])
     draw.text((8, 6 + 18 + 1), line2, fill=(170, 170, 170), font=fonts["tiny"])
     draw.line([(0, MAP_TOP - 4), (PANEL_W, MAP_TOP - 4)], fill=(50, 50, 50), width=2)
+    gpsMap.draw_battery_readout(draw, PANEL_W - 8, 6, battery_pct, fonts["small"])
 
     if has_pos:
         sample = gpsMap.MapSample(lat, lon, heading, speed_mps, held, False, 0.0)
@@ -126,16 +129,16 @@ def render_states(tiles, pos, fonts, out):
     """The GPS states side by side -- each at the zoom its own fix allows."""
     lat, lon, speed_mps, track = pos
     cases = (
-        ("3D fix", (True, 3, "3D"), (9, 20), 12.0),
-        ("3D, poor fix", (True, 3, "3D"), (4, 12), 60.0),
-        ("live, no fix yet", (True, 1, "No Fix"), (0, 19), 0.0),
-        ("nothing connected", (False, 0, "No Fix"), (0, 0), 0.0),
+        ("3D fix", (True, 3, "3D"), (9, 20), 12.0, 78.0),
+        ("3D, poor fix", (True, 3, "3D"), (4, 12), 60.0, 12.0),
+        ("live, no fix yet", (True, 1, "No Fix"), (0, 19), 0.0, 44.0),
+        ("nothing connected", (False, 0, "No Fix"), (0, 0), 0.0, None),
     )
     gap = 8
     sheet = Image.new("RGB", (PANEL_W * len(cases) + gap * (len(cases) - 1),
                               PANEL_H + 18), (0, 0, 0))
     d = ImageDraw.Draw(sheet)
-    for i, (label, state, sats, err) in enumerate(cases):
+    for i, (label, state, sats, err, batt) in enumerate(cases):
         # Settle the zoom the way the view does, including the accuracy floor,
         # so a poor-fix panel is shown at the zoom the deck would actually pick.
         zc = gpsMap.ZoomController()
@@ -144,7 +147,8 @@ def render_states(tiles, pos, fonts, out):
             tt += 0.1
             case_zoom = zc.update(speed_mps, now=tt, pos_error_m=err, lat=lat)
         frame, _ = render_frame(tiles, lat, lon, track, speed_mps, case_zoom,
-                                fonts, sats=sats, err_m=err, gps_state=state)
+                                fonts, sats=sats, err_m=err, gps_state=state,
+                                battery_pct=batt)
         x = i * (PANEL_W + gap)
         sheet.paste(frame, (x, 18))
         d.text((x + 4, 3), f"{label} · z{case_zoom}", fill=(255, 255, 0),

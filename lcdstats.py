@@ -39,10 +39,9 @@ def RedGreenColorScale(value : float, invert : bool = False):
 
 
 def SOCColor(pct: float):
-    if pct >= 25:
-        return "GREEN"
-    ratio = max(0.0, pct) / 25.0
-    return (int(255 * (1.0 - ratio)), int(255 * ratio), 0)
+    """Deck-wide state-of-charge ramp. Lives in gpsMap so the map header's
+    battery widget and this dashboard row cannot drift apart."""
+    return gpsMap.soc_color(pct)
 
 
 def FormatUptime(seconds: float):
@@ -1054,6 +1053,15 @@ try:
             draw.text((LPad, 6 + SmallFontSize + 1), line2,
                       fill=(170, 170, 170), font=TinyFont)
             draw.line([(0, MAP_TOP - 4), (240, MAP_TOP - 4)], fill=DividerColor, width=2)
+
+            # Battery, top-right: the one number on this screen that changes
+            # what you decide to do next, so it shows whether or not there is a
+            # fix. Draws nothing when the INA219 is absent -- an empty "0%" cell
+            # would read as a flat pack, which is the opposite of true.
+            gpsMap.draw_battery_readout(
+                draw, disp.width - LPad, 6,
+                battery_sample["percentage"] if battery_sample else None,
+                SmallFont)
 
             if sample is None:
                 # Dark ground plus an explanation of WHICH kind of "no" this is

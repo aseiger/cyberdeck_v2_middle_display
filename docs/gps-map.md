@@ -26,6 +26,23 @@ conversion at the last step, inside the two shared formatters (`map_header_lines
 `scale_bar`) that the preview tool also calls — so there is exactly one place a
 unit is chosen, and `tests/test_gps_map.py` §7 keeps it that way.
 
+**Battery, top-right corner** (`draw_battery_readout`). A glyph plus `NN%` from
+the INA219 collector in `batteryStats.py`, which the main loop already reads once
+per iteration for every view. It uses the same state-of-charge ramp as the
+dashboard's SOC row — `soc_color()`, which `lcdstats.SOCColor` now delegates to,
+so one ramp governs both (green above 25 %, yellow at the midpoint, red at empty).
+It draws whether or not there is a fix, because charge is the number that changes
+your plan when you are lost.
+
+Two deliberate absences: **no sensor, nothing drawn** — an empty `0 %` cell reads
+as a flat pack, which is the opposite of true, and the dashboard's Battery row
+already reports the sensor being absent; and **no charge arrow**, because the
+collector's signed current (measured −1.8 A while running on the pack) only
+*implies* a convention, and a wrong bolt is worse than none.
+
+Budget: 62 px wide, and the widest header line (`Acquiring    0mph  ---`, 133 px)
+plus the widget still fits the 232 px between the margins — checked in §7.
+
 **Three no-position states, three different words** (`gps_state_text`,
 `draw_no_position_note`, both shared with the preview):
 
@@ -267,7 +284,8 @@ accuracy floor `MAX_DISC_PX` / `ACCURACY_HYSTERESIS`, and for
 the display units `MPH_PER_MPS`, `FT_PER_M` and `SCALE_STEPS` (the round
 feet/miles the scale bar may pick from). For the compass rose:
 `ROSE_RADIUS_FRACTION`, `ROSE_LABEL_CLEARANCE_PX`, `ROSE_NORTH_RGB`,
-`ROSE_CARD_RGB`, `ROSE_RING_RGB`. For the uncertainty disc:
+`ROSE_CARD_RGB`, `ROSE_RING_RGB`. For the battery readout: `BATT_BODY_PX`,
+`BATT_NIB_PX`, `BATT_GAP_PX`, `BATT_EDGE_RGB`. For the uncertainty disc:
 `ACCURACY_RGB`, `ACCURACY_ALPHA` (fill), `ACCURACY_EDGE_ALPHA` (ring) and
 `ACCURACY_MIN_PX` (below which it would be a dot rather than an area).
 Layout constants (`MAP_LEFT`, `MAP_TOP`) are in `lcdstats.py` next to where the

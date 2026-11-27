@@ -29,8 +29,9 @@ on a 2.4" screen:
   7. HEADER TEXT. The panel reads mph, feet and miles; the scale bar must land
      on a round imperial rung (and stay inside its pixel allowance) at every
      zoom the view can pick; the three GPS states must read as three different
-     things -- a receiver still searching is not a missing receiver; and "MAP
-     OK" must mean every tile in the window actually drew.
+     things -- a receiver still searching is not a missing receiver; "MAP OK"
+     must mean every tile in the window actually drew; and the battery readout
+     must fit the corner, colour by charge, and draw nothing with no sensor.
   8. FIX UNCERTAINTY DISC. The blue disc must be the reported error at map
      scale, centred on the marker, clipped to the map window, translucent
      (it qualifies the map, it does not cover it) and cheap.
@@ -47,7 +48,7 @@ import time
 sys.path.insert(0, "/home/alex/DisplayControl")
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 import gpsMap
 
@@ -484,7 +485,7 @@ def test_render_cost(live):
 # ── 7. display units ────────────────────────────────────────────────────
 
 def test_display_units():
-    print("\n7. header text (units, scale bar, GPS state, tile honesty)")
+    print("\n7. header text (units, scale bar, GPS state, tiles, battery)")
     # 20 m/s is 44.7 mph (and 72 km/h). The panel must show the mph number, and
     # must not have picked up a stray metric conversion on the way.
     line1, line2 = gpsMap.map_header_lines("3D", 20.0, 90.0, False,
@@ -562,6 +563,43 @@ def test_display_units():
     check("cache reports in-flight separately",
           tc.pending == 0 and tc.inflight == 0,
           f"pending={tc.pending} inflight={tc.inflight}")
+
+    # Battery readout, top-right of the map header.
+    small = ImageFont.truetype("/home/alex/DisplayControl/Font/Font02.ttf", 18)
+    check("soc ramp is green above 25%",
+          gpsMap.soc_color(78) == "GREEN" and gpsMap.soc_color(25) == "GREEN")
+    check("soc ramp reddens towards empty",
+          gpsMap.soc_color(0) == (255, 0, 0)
+          and gpsMap.soc_color(-5) == (255, 0, 0)
+          and gpsMap.soc_color(6)[0] > gpsMap.soc_color(6)[1]
+          and gpsMap.soc_color(20)[1] > gpsMap.soc_color(20)[0],
+          f"6%={gpsMap.soc_color(6)} 12.5%={gpsMap.soc_color(12.5)} "
+          f"20%={gpsMap.soc_color(20)} (yellow at the midpoint)")
+    check("glyph fill is clamped to the cell",
+          gpsMap.battery_fill_fraction(-5) == 0.0
+          and gpsMap.battery_fill_fraction(120) == 1.0
+          and abs(gpsMap.battery_fill_fraction(44) - 0.44) < 0.001)
+
+    panel = Image.new("RGB", (240, 320), (0, 0, 0))
+    d = ImageDraw.Draw(panel)
+    before = panel.tobytes()
+    check("no sensor draws nothing",
+          gpsMap.draw_battery_readout(d, 232, 6, None, small) == 0
+          and panel.tobytes() == before,
+          "an absent INA219 must not print an empty 0% cell")
+    bw = gpsMap.draw_battery_readout(d, 232, 6, 44.0, small)
+    lit = [(x, y) for x in range(240) for y in range(6, 26)
+           if panel.getpixel((x, y)) != (0, 0, 0)]
+    check("the readout lands in the top-right",
+          bw > 0 and lit and min(p[0] for p in lit) > 140
+          and max(p[0] for p in lit) <= 232,
+          f"{bw} px wide, spans x {min(p[0] for p in lit)}..{max(p[0] for p in lit)}")
+    # Worst-case header line plus the widget must still fit inside the margins.
+    widest, _ = gpsMap.map_header_lines("Acquiring", 0.0, None, False,
+                                        0, 19, 0.0, 17)
+    check("battery does not collide with the widest header line",
+          8 + d.textlength(widest, font=small) + bw <= 232,
+          f"line1 {d.textlength(widest, font=small):.0f} px + battery {bw} px in 232")
 
 
 # ── 8. fix-uncertainty disc ────────────────────────────────────────

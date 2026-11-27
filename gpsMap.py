@@ -1016,6 +1016,67 @@ def draw_no_position_note(draw, rect, connected, sats_used, sats_visible,
     draw.text((x, top + height // 2 - 9), note, fill=fill, font=font)
 
 
+# Battery readout for the top-right corner of the map header. The numbers come
+# from the INA219 collector in batteryStats.py; this only draws them, and lives
+# with the rest of the map furniture so tests/map_view_preview.py cannot drift
+# from the panel.
+BATT_BODY_PX = (24, 12)     # glyph body; the nib adds 3 px on the right
+BATT_NIB_PX = 3
+BATT_GAP_PX = 6             # between glyph and the percentage text
+BATT_EDGE_RGB = (20, 20, 20)
+
+
+def soc_color(pct):
+    """The deck's state-of-charge colour ramp: green above 25 %, red at empty.
+
+    The dashboard's SOC row uses the same curve (lcdstats.SOCColor delegates
+    here), so a low pack is the same colour everywhere on the deck.
+    """
+    if pct >= 25:
+        return "GREEN"
+    ratio = max(0.0, pct) / 25.0
+    return (int(255 * (1.0 - ratio)), int(255 * ratio), 0)
+
+
+def battery_fill_fraction(pct):
+    """Fraction of the glyph to fill, clamped to 0..1."""
+    return min(1.0, max(0.0, float(pct) / 100.0))
+
+
+def draw_battery_readout(draw, right_x, top_y, pct, font):
+    """Right-aligned battery glyph plus percentage; returns its width in px.
+
+    Draws nothing when pct is None. A missing INA219 (or a read that failed and
+    closed the device) must not put an empty 0 % cell on the map -- that reads
+    as "the pack is flat", which is the opposite of true. The dashboard's
+    Battery row already says the sensor is absent.
+
+    No charge/discharge arrow: the collector reports signed current (measured
+    -1.8 A while running on the pack), but the sign convention is inferred from
+    that, not documented, and a wrong bolt is worse than none.
+    """
+    if pct is None:
+        return 0
+    pct = float(pct)
+    text = f"{pct:.0f}%"
+    tw = int(draw.textlength(text, font=font))
+    bw, bh = BATT_BODY_PX
+    total = bw + BATT_NIB_PX + BATT_GAP_PX + tw
+    x = int(right_x) - total
+    y = int(top_y)
+    color = soc_color(pct)
+    # Dark outline first: pale OSM land swallows a coloured-only glyph.
+    draw.rectangle([x, y + 2, x + bw, y + 2 + bh], outline=BATT_EDGE_RGB)
+    draw.rectangle([x + bw + 1, y + 5, x + bw + BATT_NIB_PX, y + 2 + bh - 3],
+                   fill=BATT_EDGE_RGB)
+    frac = battery_fill_fraction(pct)
+    if frac > 0:
+        inner_w = max(1, int((bw - 3) * frac))
+        draw.rectangle([x + 2, y + 4, x + 2 + inner_w, y + bh - 2], fill=color)
+    _halo_text(draw, (x + bw + BATT_NIB_PX + BATT_GAP_PX, y), text, font, color)
+    return total
+
+
 def gps_state_text(connected, fix_mode, fix_text="No Fix"):
     """First word of the status header, plus its colour, for three real states.
 
