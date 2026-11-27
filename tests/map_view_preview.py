@@ -5,9 +5,10 @@ map_view_preview.py - render what the LCD "Map" view (view 4) looks like,
 to a PNG, without touching the panel.
 
 Uses the same helpers the view uses (gpsMap.MovingMap for the tile mosaic and
-rotation, gpsMap.draw_map_overlay for the marker/north/scale bar, and
-gpsMap.map_header_lines for the status text), so the picture is what the panel
-will show — only the background image and the SPI write are missing.
+rotation, gpsMap.draw_map_overlay for the marker/north/scale bar,
+gpsMap.map_header_lines for the status text, gpsMap.gps_state_text and
+gpsMap.draw_no_position_note for the no-fix screens), so the picture is what the
+panel will show — only the background image and the SPI write are missing.
 
 Position comes from live gpsd when it has a fix, otherwise from the arguments.
 Tiles come from the local caches first; pass --online to let missing ones be
@@ -17,7 +18,8 @@ Usage:
     .venv/bin/python tests/map_view_preview.py                 # live GPS, 4 headings
     .venv/bin/python tests/map_view_preview.py 43.209 -71.5   # a place you pick
     .venv/bin/python tests/map_view_preview.py --zoom 15
-Writes /tmp/gpsmap-test/view-preview.png
+    .venv/bin/python tests/map_view_preview.py --states        # all three GPS states
+Writes /tmp/gpsmap-test/view-preview.png, or gps-states.png with --states.
 """
 
 import math
@@ -75,28 +77,68 @@ def live_position():
 
 
 def render_frame(tiles, lat, lon, heading, speed_mps, zoom, fonts,
-                 sats=(8, 20), err_m=12.0, held=False):
-    """One full-panel frame of view 4."""
+                 sats=(8, 20), err_m=12.0, held=False,
+                 gps_state=(True, 3, "3D")):
+    """One full-panel frame of view 4.
+
+    `gps_state` is (connected, fix_mode, fix_text) and drives both the header
+    word and whether the map window shows tiles at all -- the same three states
+    the panel has, so the acquiring/no-GPS screens can be eyeballed indoors.
+    """
+    connected, fix_mode, _ = gps_state
+    has_pos = connected and fix_mode >= 2
+    fix_text, fix_fill = gpsMap.gps_state_text(*gps_state)
     mmap = gpsMap.MovingMap(tiles, MAP_W, MAP_H)
-    img, info = mmap.render(lat, lon, heading, zoom)
 
     frame = Image.new("RGB", (PANEL_W, PANEL_H), (0, 0, 0))
-    frame.paste(img, (MAP_LEFT, MAP_TOP))
     draw = ImageDraw.Draw(frame)
+    info = None
+    if has_pos:
+        img, info = mmap.render(lat, lon, heading, zoom)
+        frame.paste(img, (MAP_LEFT, MAP_TOP))
 
     line1, line2 = gpsMap.map_header_lines(
-        "3D", speed_mps, heading, held, sats[0], sats[1], err_m, zoom,
+        fix_text, speed_mps if has_pos else 0.0, heading if has_pos else None,
+        bool(held and has_pos), sats[0], sats[1], err_m if has_pos else 0.0, zoom,
         online=tiles.online if hasattr(tiles, "online") else True,
         pending=tiles.pending if hasattr(tiles, "pending") else 0)
-    draw.text((8, 6), line1, fill="LIME", font=fonts["small"])
+    draw.text((8, 6), line1, fill=fix_fill, font=fonts["small"])
     draw.text((8, 6 + 18 + 1), line2, fill=(170, 170, 170), font=fonts["tiny"])
     draw.line([(0, MAP_TOP - 4), (PANEL_W, MAP_TOP - 4)], fill=(50, 50, 50), width=2)
 
-    sample = gpsMap.MapSample(lat, lon, heading, speed_mps, held, False, 0.0)
-    gpsMap.draw_map_overlay(draw, sample, info,
-                            (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), fonts["tiny"])
+    if has_pos:
+        sample = gpsMap.MapSample(lat, lon, heading, speed_mps, held, False, 0.0)
+        gpsMap.draw_map_overlay(draw, sample, info,
+                                (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), fonts["tiny"])
+    else:
+        gpsMap.draw_no_position_note(draw, (MAP_LEFT, MAP_TOP, MAP_W, MAP_H),
+                                     connected, sats[0], sats[1],
+                                     fonts["small"], PANEL_W)
     draw.rectangle([(0, 0), (PANEL_W, PANEL_H)], outline=(50, 50, 50), width=5)
     return frame, info
+
+
+def render_states(tiles, pos, zoom, fonts, out):
+    """The three GPS states side by side -- what the panel shows for each."""
+    lat, lon, speed_mps, track = pos
+    cases = (
+        ("3D fix", (True, 3, "3D"), (9, 20), 12.0),
+        ("live, no fix yet", (True, 1, "No Fix"), (0, 19), 0.0),
+        ("nothing connected", (False, 0, "No Fix"), (0, 0), 0.0),
+    )
+    gap = 8
+    sheet = Image.new("RGB", (PANEL_W * len(cases) + gap * (len(cases) - 1),
+                              PANEL_H + 18), (0, 0, 0))
+    d = ImageDraw.Draw(sheet)
+    for i, (label, state, sats, err) in enumerate(cases):
+        frame, _ = render_frame(tiles, lat, lon, track, speed_mps, zoom, fonts,
+                                sats=sats, err_m=err, gps_state=state)
+        x = i * (PANEL_W + gap)
+        sheet.paste(frame, (x, 18))
+        d.text((x + 4, 3), label, fill=(255, 255, 0), font=fonts["tiny"])
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    sheet.save(out)
+    print(f"saved: {out}")
 
 
 def main():
@@ -114,6 +156,11 @@ def main():
             pos = (43.1769, -71.1018, 12.0, 90.0)
             print("gpsd unavailable — using Concord NH default position")
     lat, lon, speed_mps, track = pos
+    if track is None:
+        # Normal below walking pace -- gpsd omits `track` when course over
+        # ground is meaningless. The view holds heading in that case; a static
+        # preview just points north.
+        track = 0.0
     if zoom is None:
         # Let the real controller settle at this speed, so the preview shows
         # the zoom the view would actually be at (speed-adaptive bands).
@@ -130,6 +177,14 @@ def main():
         tiles.start()
     fonts = {"small": ImageFont.truetype(FONT, 18),
              "tiny": ImageFont.truetype(FONT, 14)}
+
+    if "--states" in sys.argv:
+        # No fix needed to check the wording: renders all three GPS states.
+        render_states(tiles, (lat, lon, speed_mps, track), zoom, fonts,
+                      "/tmp/gpsmap-test/gps-states.png")
+        if online:
+            tiles.stop()
+        return
 
     headings = [0, 90, 180, 270]
     frames = []

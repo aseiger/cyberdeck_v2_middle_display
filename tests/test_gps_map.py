@@ -24,9 +24,10 @@ on a 2.4" screen:
   6. FRAME COST + LOOK. Renders real cached tiles along a drive near Concord NH
      at several headings, prints ms/frame against the panel's ~123 ms full
      frame budget, and writes PNGs to /tmp for eyeballing.
-  7. DISPLAY UNITS. The panel reads mph, feet and miles; the scale bar must land
+  7. HEADER TEXT. The panel reads mph, feet and miles; the scale bar must land
      on a round imperial rung (and stay inside its pixel allowance) at every
-     zoom the view can pick.
+     zoom the view can pick; and the three GPS states must read as three
+     different things -- a receiver still searching is not a missing receiver.
 
 Usage:  .venv/bin/python tests/test_gps_map.py [--online]
         (--online also fetches one real tile into the writable cache)
@@ -369,7 +370,7 @@ def test_render_cost(live):
 # ── 7. display units ────────────────────────────────────────────────────
 
 def test_display_units():
-    print("\n7. display units (mph / feet / miles)")
+    print("\n7. header text (units, scale bar, GPS state)")
     # 20 m/s is 44.7 mph (and 72 km/h). The panel must show the mph number, and
     # must not have picked up a stray metric conversion on the way.
     line1, line2 = gpsMap.map_header_lines("3D", 20.0, 90.0, False,
@@ -395,6 +396,33 @@ def test_display_units():
         px, label = gpsMap.scale_bar(gpsMap.meters_per_pixel(LAT, zoom))
         check(f"scale bar still imperial at z{zoom}",
               px >= 1 and ("ft" in label or "mi" in label), f"{label} = {px} px")
+
+    # Three states, three words. Keying the wording on "do we have a position"
+    # made a live receiver that has not acquired satellites claim "No GPS", in
+    # red, on the same screen reporting 19 satellites in view.
+    check("nothing connected reads No GPS",
+          gpsMap.gps_state_text(False, 0, "No Fix") == ("No GPS", "RED"))
+    check("live receiver without fix reads Acquiring",
+          gpsMap.gps_state_text(True, 1, "No Fix") == ("Acquiring", "YELLOW"),
+          repr(gpsMap.gps_state_text(True, 1, "No Fix")))
+    check("mode 0 also reads Acquiring, not No GPS",
+          gpsMap.gps_state_text(True, 0, "No Fix") == ("Acquiring", "YELLOW"))
+    check("2D fix is green", gpsMap.gps_state_text(True, 2, "2D") == ("2D", "GREEN"))
+    check("3D fix is green", gpsMap.gps_state_text(True, 3, "3D") == ("3D", "GREEN"))
+    # ...and the header line still fits the panel in the longest variant.
+    wide, _ = gpsMap.map_header_lines("Acquiring", 0.0, None, False, 0, 19, 0.0, 17)
+    check("acquiring header fits the panel", len(wide) <= 24, f"{len(wide)} chars: {wide!r}")
+
+    # With no position there is no map, so the tile-source field must not claim
+    # "MAP OK" next to a blank rectangle.
+    _, noline = gpsMap.map_header_lines("Acquiring", 0.0, None, False,
+                                        0, 19, 0.0, 15, position_ok=False)
+    check("no position does not claim MAP OK", "MAP OK" not in noline,
+          repr(noline))
+    _, okline = gpsMap.map_header_lines("3D", 12.0, 90.0, False,
+                                        9, 20, 12.0, 15, position_ok=True)
+    check("with a position it still reports the tile source", "MAP OK" in okline,
+          repr(okline))
 
 
 def test_online_fetch():

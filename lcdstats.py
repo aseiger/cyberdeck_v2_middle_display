@@ -999,12 +999,13 @@ try:
             sample = map_est.sample()
             zoom = map_zoom.zoom
 
-            if gps_collector.Connected and sample is not None:
-                gps_fix_text = gps_collector.FixText
-                has_fix = gps_collector.FixMode >= 2
-                fix_color = "GREEN" if has_fix else "YELLOW"
-            else:
-                gps_fix_text, has_fix, fix_color = "No GPS", False, "RED"
+            # Three states, three words -- see gpsMap.gps_state_text. Keying the
+            # wording on `sample is not None` (as this did) made a live receiver
+            # that has not acquired satellites yet claim "No GPS", in red, on the
+            # same line that reported 19 satellites in view.
+            gps_fix_text, fix_color = gpsMap.gps_state_text(
+                gps_collector.Connected, gps_collector.FixMode,
+                gps_collector.FixText)
 
             # Header: line 1 fix / ground speed / heading (trailing H = the
             # heading is being held because we are too slow for course over
@@ -1019,18 +1020,22 @@ try:
                 gps_collector.SatsUsed if gps_collector.Connected else 0,
                 gps_collector.SatsVisible if gps_collector.Connected else 0,
                 gps_collector.PosErrorM if gps_collector.Connected else 0.0,
-                zoom, online=map_tiles.online, pending=map_tiles.pending)
+                zoom, online=map_tiles.online, pending=map_tiles.pending,
+                position_ok=sample is not None)
             draw.text((LPad, 6), line1, fill=fix_color, font=SmallFont)
             draw.text((LPad, 6 + SmallFontSize + 1), line2,
                       fill=(170, 170, 170), font=TinyFont)
             draw.line([(0, MAP_TOP - 4), (240, MAP_TOP - 4)], fill=DividerColor, width=2)
 
             if sample is None:
-                # No usable position yet: dark ground plus an explanation.
-                draw.rectangle([MAP_LEFT, MAP_TOP, MAP_LEFT + MAP_W, MAP_TOP + MAP_H],
-                               fill=gpsMap.MISSING_TILE_RGB)
-                draw.text((LPad + 46, MAP_TOP + MAP_H // 2 - 9), "NO GPS FIX",
-                          fill="RED", font=SmallFont)
+                # Dark ground plus an explanation of WHICH kind of "no" this is
+                # (shared with the preview tool, like the overlay and header).
+                gpsMap.draw_no_position_note(
+                    draw, (MAP_LEFT, MAP_TOP, MAP_W, MAP_H),
+                    gps_collector.Connected,
+                    gps_collector.SatsUsed if gps_collector.Connected else 0,
+                    gps_collector.SatsVisible if gps_collector.Connected else 0,
+                    SmallFont, disp.width)
             else:
                 map_img, map_info = moving_map.render(sample.lat, sample.lon,
                                                       sample.heading, zoom)

@@ -797,9 +797,50 @@ def draw_map_overlay(draw, sample, info, rect, tiny_font,
                    tiny_font, "YELLOW")
 
 
+def draw_no_position_note(draw, rect, connected, sats_used, sats_visible,
+                          font, panel_width):
+    """Fill the map window with dark ground and say which kind of "no" this is.
+
+    Searching and missing are different faults -- one is fixed by waiting or
+    going outside, the other by checking the wiring -- so they get different
+    words and colours, in sync with gps_state_text(). Shared by the dashboard
+    view and tests/map_view_preview.py for the usual reason: the preview has to
+    be able to show what the panel really shows.
+    """
+    left, top, width, height = rect
+    draw.rectangle([left, top, left + width, top + height], fill=MISSING_TILE_RGB)
+    if connected:
+        note, fill = f"ACQUIRING {sats_used}/{sats_visible}", "YELLOW"
+    else:
+        note, fill = "NO GPS", "RED"
+    x = int((panel_width - draw.textlength(note, font=font)) // 2)
+    draw.text((x, top + height // 2 - 9), note, fill=fill, font=font)
+
+
+def gps_state_text(connected, fix_mode, fix_text="No Fix"):
+    """First word of the status header, plus its colour, for three real states.
+
+    They mean different things to whoever is holding the deck, and calling all
+    three "No GPS" reads as a fault on a unit that is simply indoors or just
+    booted -- with line 2 then cheerfully showing 19 satellites in view:
+
+      gpsd/receiver silent  -> ("No GPS", RED)      nothing to talk to at all
+      live, no fix yet      -> ("Acquiring", YELLOW) sats visible, none tracked
+      2D / 3D               -> (fix_text, GREEN)     a position to move the map
+
+    Shared by the views and tests/map_view_preview.py so the wording cannot
+    drift between them.
+    """
+    if not connected:
+        return "No GPS", "RED"
+    if fix_mode >= 2:
+        return fix_text, "GREEN"
+    return "Acquiring", "YELLOW"
+
+
 def map_header_lines(fix_text, speed_mps, heading, heading_held,
                      sats_used, sats_visible, pos_error_m, zoom,
-                     online=True, pending=0):
+                     online=True, pending=0, position_ok=True):
     """The two status lines above the map, as plain strings.
 
     Speed is mph, reported accuracy feet (see MPH_PER_MPS / FT_PER_M); both
@@ -814,7 +855,11 @@ def map_header_lines(fix_text, speed_mps, heading, heading_held,
     else:
         hdg_text = f"{heading % 360:03.0f}\u00b0" + ("H" if heading_held else "")
     line1 = f"{fix_text}  {speed_mps * MPH_PER_MPS:3.0f}mph  {hdg_text}"
-    if not online:
+    if not position_ok:
+        # No position means no map, so the tile source is not information --
+        # "MAP OK" printed beside a blank rectangle is just wrong.
+        src_text = "--"
+    elif not online:
         src_text = "NO NET"
     elif pending:
         src_text = f"+{pending}"

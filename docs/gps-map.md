@@ -25,6 +25,21 @@ conversion at the last step, inside the two shared formatters (`map_header_lines
 `scale_bar`) that the preview tool also calls — so there is exactly one place a
 unit is chosen, and `tests/test_gps_map.py` §7 keeps it that way.
 
+**Three no-position states, three different words** (`gps_state_text`,
+`draw_no_position_note`, both shared with the preview):
+
+| state | header | map window |
+|---|---|---|
+| gpsd/receiver silent | `No GPS` (red) | `NO GPS` |
+| receiver live, satellites not tracked yet | `Acquiring` (yellow) | `ACQUIRING 0/19` |
+| 2D / 3D fix | `2D` / `3D` (green) | the map |
+
+The middle one matters: this receiver can search for **over an hour** after a
+boot before it reports mode 3, and the header used to key its wording on "do we
+have a position", so a perfectly healthy deck indoors claimed **No GPS in red**
+on the same screen that listed 19 satellites in view. `--states` on the preview
+renders all three without needing sky view.
+
 All of it lives in `gpsMap.py`; `lcdstats.py` only lays out the header, pastes
 the window and gates the fetcher threads. Three pieces:
 
@@ -156,4 +171,5 @@ To extend the offline coverage, pre-download with `~/map-tile-downloader` into
 .venv/bin/python tests/test_gps_map.py            # rotation, motion, hold, zoom, tiles, cost
 .venv/bin/python tests/test_gps_map.py --online   # + real fetch, prefetch ring, stale-cancel
 .venv/bin/python tests/map_view_preview.py        # what the screen looks like → /tmp/gpsmap-test/
+.venv/bin/python tests/map_view_preview.py --states  # all three GPS states, no fix needed
 ```
