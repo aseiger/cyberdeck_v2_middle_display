@@ -185,6 +185,10 @@ def test_rotation():
           reach <= min(win_w, win_h) // 2,
           f"radius {r} px, labels reach {reach} px of "
           f"{min(win_w, win_h) // 2} available")
+    # ...and shrinks no further than the marker: the triangle reaches 11 px from
+    # centre, so a ring inside that would be drawn through it.
+    check("the ring clears the vehicle marker", r >= 18,
+          f"ring {r} px, marker half-height 11 px")
 
 
 # ── 2. smooth scroll between 1 Hz fixes ─────────────────────────────────

@@ -131,11 +131,14 @@ actually gets asked. There is deliberately **no spoke** from the centre: with
 four labels the orientation is legible everywhere, and a line across the map only
 hides the road you are on.
 
-The radius is `ROSE_RADIUS_FRACTION` (0.62) of the *smaller* half-dimension —
-71 px on this window — so the labels reach 90 px of the 116 available
-horizontally. The old north tick used `height // 2 - 18`, which is wider than the
-window is once heading points east or west, so "N" was clipped by the screen edge
-half the time.
+The radius is `ROSE_RADIUS_FRACTION` (0.31) of the *smaller* half-dimension —
+35 px on this window — so the labels reach 49 px of the 116 available
+horizontally, the ring clears the 11 px marker triangle, and it sits just outside
+a normal fix's uncertainty disc (22 m is ~25 px at z17). Tick lengths scale with
+the radius: fixed-length ticks on a small ring turn it into a spoked wheel. The
+old north tick used `height // 2 - 18` = 116 px, which is wider than the window
+once heading points east or west, so "N" was clipped by the screen edge half the
+time.
 
 ### Fix uncertainty disc
 

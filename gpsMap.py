@@ -804,8 +804,8 @@ def _halo_text(draw, xy, text, font, fill, halo=(0, 0, 0), anchor=None):
 # the labels cannot run off the side of the panel -- the old north tick used
 # height//2 - 18, which is wider than the window is once heading points east or
 # west, so "N" was clipped at the screen edge half the time.
-ROSE_RADIUS_FRACTION = 0.62   # of the smaller half-dimension, leaving room for labels
-ROSE_LABEL_CLEARANCE_PX = 14  # letters sit this far outside the ring
+ROSE_RADIUS_FRACTION = 0.31   # of the smaller half-dimension (36 px on this panel)
+ROSE_LABEL_CLEARANCE_PX = 9   # letters sit this far outside the ring
 ROSE_NORTH_RGB = (255, 96, 96)    # north is the one you actually read
 ROSE_CARD_RGB = (235, 235, 235)
 ROSE_RING_RGB = (105, 105, 105)
@@ -844,16 +844,21 @@ def draw_compass_rose(draw, cx, cy, radius, heading, tiny_font,
     """
     draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
                  outline=ring_color)
+    # Tick lengths scale with the ring: fixed-length ticks on a small ring turn
+    # it into a spoked wheel rather than a dial.
+    minor = max(3, radius // 12)
     for bearing in range(45, 360, 90):          # minor ticks, inside the ring
         a = math.radians(bearing - heading)
         dx, dy = math.sin(a), -math.cos(a)
-        draw.line([(cx + dx * (radius - 5), cy + dy * (radius - 5)),
+        draw.line([(cx + dx * (radius - minor), cy + dy * (radius - minor)),
                    (cx + dx * radius, cy + dy * radius)], fill=ring_color)
+    straddle_in = max(4, radius // 8)
+    straddle_out = max(3, radius // 10)
     for label, dx, dy in compass_points(heading, radius):
         # Cardinal tick straddles the ring, so the letter is not floating.
         ux, uy = dx / radius, dy / radius
-        draw.line([(cx + ux * (radius - 7), cy + uy * (radius - 7)),
-                   (cx + ux * (radius + 5), cy + uy * (radius + 5))],
+        draw.line([(cx + ux * (radius - straddle_in), cy + uy * (radius - straddle_in)),
+                   (cx + ux * (radius + straddle_out), cy + uy * (radius + straddle_out))],
                   fill=north_color if label == "N" else ring_color, width=1)
         lx, ly = cx + dx + ux * ROSE_LABEL_CLEARANCE_PX, cy + dy + uy * ROSE_LABEL_CLEARANCE_PX
         _halo_text(draw, (lx, ly), label, tiny_font,
