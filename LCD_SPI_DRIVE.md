@@ -101,9 +101,11 @@ awk '/^device 1f00050000.spi/{f=1} f' /sys/kernel/debug/pinctrl/pinctrl-maps \
    divisor 5.) Requests between grid points are silently **clamped down**
    (80 → 50, since ÷2.5 is not an even divisor). The 100 MHz maximum also
    exceeds the ST7789's 80 MHz spec and corrupts the panel on this wiring.
-   Verified clean: 50 MHz (`SPI_FREQ_HZ` in `lcdstats.py`); 10 MHz verified
-   by transfer-timing probe (1 MiB xfer ≈ 918 ms, exactly 2× the 20 MHz
-   time).
+   Verified clean on this wiring: 50 MHz; 10 MHz verified by transfer-timing
+   probe (1 MiB xfer ≈ 918 ms, exactly 2× the 20 MHz time). `SPI_FREQ_HZ` in
+   `lcdstats.py` currently runs 25 MHz — below what the bus supports, a
+   frame-rate / backlight-sag choice rather than a signal-integrity one (see
+   docs/backlight-sag.md).
 
 ## Rollback
 

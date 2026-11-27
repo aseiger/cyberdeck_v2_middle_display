@@ -217,23 +217,27 @@ FLUID_FRAME_INTERVAL_SECONDS = 0.0
 # 40 MHz is unreachable, it would need an odd divisor). If white
 # screens ever return, verify the overlay with:
 #   grep -E "pin (7|8|9|10|11) " /sys/kernel/debug/pinctrl/1f000d0000.gpio-pinctrl-rp1/pinconf-pins
-# BRIGHTNESS / SAG NOTE (measured with tests/camera_sag_test.py, 2026-10-11):
-# The Waveshare module is all 3.3 V, and the backlight white LEDs sit only
-# ~0.1-0.2 V above Vf, so the burst current of every SPI transfer dips the
-# 3.3 V and the backlight dims with it. Measured sag vs GRAM rate (locked-
-# exposure camera, static frame, idle vs back-to-back pushes):
+# BRIGHTNESS / SAG NOTE: the backlight now runs from a 5 V supply (the
+# hardware fix that this rate used to be waiting on). The Waveshare module is
+# all 3.3 V as built, and its white LEDs sit only ~0.1-0.2 V above Vf, so SPI
+# burst current dipped the shared rail and dimmed the backlight; that left
+# almost no headroom to absorb the dip. Measured sag vs GRAM rate BEFORE the
+# 5 V feed (tests/camera_sag_test.py, locked-exposure camera, static frame,
+# idle vs back-to-back pushes):
 #   10 MHz: 2.7%   20 MHz: 5.2%   25 MHz: 8.5%   33 MHz: 8.2%   50 MHz: 13.7%
-# We run 10 MHz on purpose: the sag is then barely perceptible. Cost: a full
-# frame takes ~123 ms (~8 fps worst case), so the fluid/waterfall views are
-# choppier. Once the backlight moves to a 5 V supply (more headroom — the
-# planned fix) or gets a bulk decoupling cap at the connector, re-run
-# tests/camera_sag_test.py to pick a higher rate. If you change the rate,
-# verify rendering with tests/fluid_sweep_test.py first. If the backlight
-# ever looks dim for OTHER reasons, check in order: (1) the applet's
-# lcd_brightness (journalctl -u lcdstats | grep "LCD brightness"), (2) the
-# PWM duty (cat /sys/class/pwm/pwmchip0/pwm2/{duty_cycle,period}, want
-# duty==period).
-SPI_FREQ_HZ = 10000000
+# Those numbers describe the old 3.3 V wiring and no longer apply: 25 MHz was chosen for frame rate once the headroom existed, and sag at this
+# rate on the 5 V feed has not been re-measured yet (the microscope on
+# /dev/video0 is unplugged). If the screen ever looks dim while the bus is
+# busy, re-run tests/camera_sag_test.py before trusting any number here.
+# Rate vs cost: a full 240x320 RGB565 frame is 1.2288 Mbit, so ~123 ms at
+# 10 MHz (~8 fps worst case) and ~49 ms at 25 MHz (~20 fps) — the fluid,
+# waterfall and map views are paced by that write. If you change the rate,
+# verify rendering with tests/fluid_sweep_test.py first, and stay on the SSI
+# grid noted above. If the backlight ever looks dim for OTHER reasons, check
+# in order: (1) the applet's lcd_brightness (journalctl -u lcdstats | grep
+# "LCD brightness"), (2) the PWM duty (cat
+# /sys/class/pwm/pwmchip0/pwm2/{duty_cycle,period}, want duty==period).
+SPI_FREQ_HZ = 25000000
 # SPI clock for the one-shot controller init sequence only (LCD_2inch4.Init).
 # The clock jumps back up to SPI_FREQ_HZ as soon as init completes, before
 # the first GRAM write. 1 MHz is exactly on the SSI grid (200 MHz / 200,
