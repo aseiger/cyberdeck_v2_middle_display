@@ -1,11 +1,9 @@
 # LCD backlight sag under SPI load — diagnosis & fix
 
-**Status (2026-11-27):** fixed in hardware — the backlight runs from **5 V**.
-GRAM is back up to 25 MHz (`SPI_FREQ_HZ`), which the old 3.3 V feed could not
-hold without visible dimming. The sag table below was measured on the **old
-all-3.3 V wiring** and is kept as history; it does not describe the current
-build. Re-run `tests/camera_sag_test.py` if the screen ever looks dim while the
-bus is busy.
+**Status (2026-11-27):** still worked around in software — GRAM at **10 MHz**.
+The backlight **is** now on a 5 V supply, and 25 MHz on that feed still flashed
+enough to be reverted the same day. LED-supply headroom was not the whole
+story — see [5 V feed: tried, not sufficient](#5-v-feed--tried-2026-11-27-not-sufficient).
 
 ## Symptom
 
@@ -32,7 +30,7 @@ bursts current (SSI switching at the SCLK rate + panel GRAM-write current),
 dipping the shared 3.3 V; with almost no headroom, that dip cuts the LED
 current a lot → visible dimming. It recovers as soon as the SPI goes idle.
 
-## Measured sag (tests/camera_sag_test.py) — old 3.3 V backlight feed
+## Measured sag (tests/camera_sag_test.py)
 
 Locked-exposure USB microscope on the panel, static mid-gray frame,
 idle vs back-to-back full-frame pushes:
@@ -48,21 +46,43 @@ idle vs back-to-back full-frame pushes:
 Sag depth scales with the clock rate (burst current rises with rate).
 The 2026-09-06 bump from 28 → 50 MHz is what made the dimming noticeable.
 
+## 5 V feed — tried 2026-11-27, not sufficient
+
+The backlight was moved to a 5 V supply (fix 1 below), and `SPI_FREQ_HZ` went
+10 → 25 MHz on the strength of it. On the panel that flashed during animation —
+"quite a bit", by eye — and went straight back to 10 MHz.
+
+**No camera numbers for this.** The microscope on `/dev/video0` is unplugged
+(only the Pi's ISP nodes are present) and `camera_sag_test.py` drives the panel
+itself, so it needs `lcdstats.service` stopped. Treat the above as an
+observation, not a measurement.
+
+Two open explanations:
+
+- **The dip is not only on the LED supply.** An SPI burst also moves the shared
+  ground return and the Pi's 3.3 V rail. If the backlight driver references
+  either, more volts upstream will not stop the LED current dipping.
+- **The 5 V run may be too thin or too long** to source fast current spikes — a
+  few hundred mm of wire is an inductor, and with no local capacitance at the
+  connector the panel still sees the edge.
+
+Before raising the rate again: microscope plugged in, service stopped, run
+`tests/camera_sag_test.py` per candidate rate **on this wiring** — start at
+12.5 and 16.7 MHz, the grid steps just below 25 — and fit fix 2 (bulk
+capacitance at the connector) if sag still tracks the clock rate.
+
 ## Fixes
 
-1. **Done (2026-11-27): backlight on 5 V.** Restores ~1.8 V of headroom, so
-   3.3 V-side dips stop mattering. GRAM went from the 10 MHz workaround back to
-   25 MHz with it (~123 ms → ~49 ms per full frame, ~8 → ~20 fps worst case).
-   Sag at 25 MHz on the new feed has **not** been re-measured — the numbers in
-   the table above are pre-mod. Re-run `tests/camera_sag_test.py` at candidate
-   rates to see how far this build can actually go (50 MHz is clean on the bus
-   itself; see LCD_SPI_DRIVE.md).
-2. **Alternative if it comes back: bulk decoupling cap** across the backlight
-   supply at the LCD connector, as close to the LED/FET as possible (a few
-   hundred µF low-ESR). Stiffens the rail against the burst dips at any rate.
-3. **Old software workaround (removed):** `SPI_FREQ_HZ = 10 MHz`, which kept
-   sag at ~2.7 % but cost a ~123 ms full frame (~8 fps worst case), leaving the
-   fluid/waterfall/map views choppy.
+1. **Done 2026-11-27, but not sufficient alone: backlight on 5 V.** Supposed to
+   restore ~1.8 V of headroom so 3.3 V-side dips stop mattering. The feed is in
+   place; 25 MHz still flashed (see above). Never confirmed by camera.
+2. **Next: bulk decoupling cap** across the backlight supply at the LCD
+   connector, as close to the LED/FET as possible (a few hundred µF low-ESR,
+   plus 100 nF ceramic). This is what actually absorbs a fast burst — a distant
+   regulator cannot.
+3. **Current software workaround:** `SPI_FREQ_HZ = 10 MHz`
+   (sag ≈ 2.7 %, negligible). Cost: full frame ~123 ms (~8 fps worst case)
+   — fluid/waterfall/map views are choppier.
 
 ## Re-testing after hardware changes
 
@@ -72,9 +92,8 @@ sudo systemctl stop lcdstats.service
 sudo systemctl start lcdstats.service
 ```
 
-Needs the USB microscope on `/dev/video0` (unplugged as of 2026-11-27 — only
-the Pi's ISP nodes are present). `camera_sag_test.py` also drives the panel
-itself, so `lcdstats.service` must be stopped or the two writers interleave.
+Requires the USB microscope on `/dev/video0` — unplugged as of 2026-11-27, so
+the last measurement in this file predates the 5 V feed.
 
 Camera exposure must be locked before measuring (manual mode, this
 microscope: `v4l2-ctl -d /dev/video0 -c auto_exposure=1` then

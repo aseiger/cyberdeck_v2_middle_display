@@ -69,10 +69,9 @@ coverage does not spin.
 ## 2. Motion — `PositionEstimator`
 
 gpsd delivers TPV about **1.1 Hz** on this receiver (`?WATCH` probe: 11 reports
-in 10 s). One position per second on a screen that updates 8–20 times a second
-is a stall and a jump, not a scroll — so between fixes the last velocity is
-integrated forward (dead reckoning) using the fix's own speed and course over
-ground. Extrapolation stops
+in 10 s). One position per second on an 8 fps screen is a stall and a jump, not
+a scroll — so between fixes the last velocity is integrated forward (dead
+reckoning) using the fix's own speed and course over ground. Extrapolation stops
 after 3 s (`MAX_EXTRAPOLATION`): a fix that went stale is held rather than
 flown.
 
@@ -130,7 +129,7 @@ changes nothing; a real slowdown re-zooms in 5.2 s.
 |---|---|
 | render (z17 / z16 / z15) | 10.0 / 11.6 / 12.9 ms per frame average |
 | rotation alone | 9.4 ms (PIL bilinear, 512² canvas) |
-| panel full frame at 25 MHz SPI | ~49 ms → the map can reach ~20 fps (was ~123 ms / ~8 fps at the old 10 MHz workaround) |
+| panel full frame at 10 MHz SPI | ~123 ms → the map runs ~8 fps |
 | process CPU, view 4 vs view 0 | 27.8% vs 10.4% |
 
 A rotating map dirties nearly every tile, so the tile-diff optimisation buys

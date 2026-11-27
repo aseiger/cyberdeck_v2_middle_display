@@ -22,8 +22,8 @@ on a 2.4" screen:
   5. TILE SOURCE OFFLINE. A tile on disk loads; a tile that is missing returns
      None immediately (the render thread must never wait on the network).
   6. FRAME COST + LOOK. Renders real cached tiles along a drive near Concord NH
-     at several headings, prints ms/frame against the panel's ~49 ms full
-     frame budget (25 MHz SPI), and writes PNGs to /tmp for eyeballing.
+     at several headings, prints ms/frame against the panel's ~123 ms full
+     frame budget, and writes PNGs to /tmp for eyeballing.
   7. DISPLAY UNITS. The panel reads mph, feet and miles; the scale bar must land
      on a round imperial rung (and stay inside its pixel allowance) at every
      zoom the view can pick.
@@ -348,7 +348,7 @@ def test_render_cost(live):
         avg = sum(times) / len(times)
         check(f"z{zoom} render fits the frame budget", avg < 45.0,
               f"avg {avg:.1f} ms/frame (min {min(times):.1f}, max {max(times):.1f});"
-              " panel full frame is ~49 ms at 25 MHz")
+              " panel full frame is ~123 ms at 10 MHz")
 
     # Contact sheet: one frame per zoom, marker drawn where the view puts it.
     sheet = Image.new("RGB", (240 * len(imgs) + 10 * (len(imgs) - 1), 276 + 24),
