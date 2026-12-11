@@ -106,8 +106,38 @@ class SystemStatisticsCollector :
         
 
     def get_ip(self):
-        cmd = "hostname -I | cut -d' ' -f1"
-        self._IPAddr = subprocess.check_output(cmd, shell=True).decode("utf-8")
+        # "hostname -I | cut -d' ' -f1" used to do this, but it lists every
+        # non-loopback address in kernel order, so with Docker installed the
+        # first one is a bridge (172.17/172.18/172.19.0.1) instead of the
+        # address the LAN actually knows this box by.
+        #
+        # Ask the routing table instead: the source address the kernel would
+        # use to reach a public IP is the one on the default-route interface,
+        # whichever that is (wlan0, eth0, ...). No hardcoded interface name.
+        cmd = ("ip -4 route get 1.1.1.1 2>/dev/null "
+               "| awk '{for(i=1;i<=NF;i++) if($i==\"src\"){print $(i+1); exit}}'")
+        ip = ""
+        try:
+            ip = subprocess.check_output(cmd, shell=True).decode("utf-8").strip()
+        except (subprocess.CalledProcessError, OSError):
+            ip = ""
+
+        if not ip:
+            # No default route yet (link down, still leasing a DHCP address).
+            # Fall back to the first real global address, skipping the
+            # virtual/bridge ones so a Docker network can't win again.
+            cmd = ("ip -4 -o addr show scope global "
+                   "| awk '$2!~/^(docker|br-|veth|virbr|cni|flannel|kube|tun|tap|wg|lo)/{print $4}' "
+                   "| cut -d/ -f1 | head -n1")
+            try:
+                ip = subprocess.check_output(cmd, shell=True).decode("utf-8").strip()
+            except (subprocess.CalledProcessError, OSError):
+                ip = ""
+
+        # Keep the last good address rather than blanking the display on a
+        # transient failure.
+        if ip:
+            self._IPAddr = ip
         threading.Timer(5, self.get_ip).start()
         
     def get_wifi_ssid(self):
