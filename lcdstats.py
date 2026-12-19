@@ -21,6 +21,7 @@ import json
 import systemStats
 import batteryStats
 import gpsStats
+import gpsMap
 import repeaterStats
 import display_server
 from pixfluid import PixFluid
@@ -38,10 +39,9 @@ def RedGreenColorScale(value : float, invert : bool = False):
 
 
 def SOCColor(pct: float):
-    if pct >= 25:
-        return "GREEN"
-    ratio = max(0.0, pct) / 25.0
-    return (int(255 * (1.0 - ratio)), int(255 * ratio), 0)
+    """Deck-wide state-of-charge ramp. Lives in gpsMap so the map header's
+    battery widget and this dashboard row cannot drift apart."""
+    return gpsMap.soc_color(pct)
 
 
 def FormatUptime(seconds: float):
@@ -216,22 +216,32 @@ FLUID_FRAME_INTERVAL_SECONDS = 0.0
 # 40 MHz is unreachable, it would need an odd divisor). If white
 # screens ever return, verify the overlay with:
 #   grep -E "pin (7|8|9|10|11) " /sys/kernel/debug/pinctrl/1f000d0000.gpio-pinctrl-rp1/pinconf-pins
-# BRIGHTNESS / SAG NOTE (measured with tests/camera_sag_test.py, 2026-10-11):
-# The Waveshare module is all 3.3 V, and the backlight white LEDs sit only
-# ~0.1-0.2 V above Vf, so the burst current of every SPI transfer dips the
-# 3.3 V and the backlight dims with it. Measured sag vs GRAM rate (locked-
-# exposure camera, static frame, idle vs back-to-back pushes):
+# BRIGHTNESS / SAG NOTE: we run 10 MHz on purpose. At this rate the sag -- the
+# whole image dimming or flashing while the bus is writing -- is barely
+# perceptible. The backlight white LEDs sit only ~0.1-0.2 V above Vf when fed
+# from the module's 3.3 V, so the burst current of every SPI transfer dips
+# their supply and cuts LED current hard. Measured sag vs GRAM rate
+# (tests/camera_sag_test.py, locked-exposure camera, static frame, idle vs
+# back-to-back pushes, backlight on 3.3 V, 2026-10-11):
 #   10 MHz: 2.7%   20 MHz: 5.2%   25 MHz: 8.5%   33 MHz: 8.2%   50 MHz: 13.7%
-# We run 10 MHz on purpose: the sag is then barely perceptible. Cost: a full
-# frame takes ~123 ms (~8 fps worst case), so the fluid/waterfall views are
-# choppier. Once the backlight moves to a 5 V supply (more headroom — the
-# planned fix) or gets a bulk decoupling cap at the connector, re-run
-# tests/camera_sag_test.py to pick a higher rate. If you change the rate,
-# verify rendering with tests/fluid_sweep_test.py first. If the backlight
-# ever looks dim for OTHER reasons, check in order: (1) the applet's
-# lcd_brightness (journalctl -u lcdstats | grep "LCD brightness"), (2) the
-# PWM duty (cat /sys/class/pwm/pwmchip0/pwm2/{duty_cycle,period}, want
-# duty==period).
+# Cost of 10 MHz: a full frame takes ~123 ms (~8 fps worst case), so the fluid,
+# waterfall and map views are choppier than their render cost would suggest.
+# RAISING THIS FAILED ONCE ALREADY, on the 5 V feed (2026-11-27). The backlight
+# is now fed from 5 V -- the headroom fix this comment used to ask for -- and
+# 25 MHz (~49 ms/frame) flashed badly enough on the panel that it went straight
+# back to 10. So the dip is not simply 3.3 V headroom: the shared ground return
+# still moves, or the 5 V run is too thin/long to source the bursts. Nothing
+# was measured -- the microscope on /dev/video0 is unplugged and
+# camera_sag_test.py needs lcdstats.service stopped because it drives the panel
+# itself. Before trying again: plug the microscope in, stop the service, get a
+# sag figure per rate on THIS wiring (start at 12.5 / 16.7 MHz, the grid steps
+# below 25), and consider the other fix in docs/backlight-sag.md -- a few
+# hundred uF low-ESR across the backlight supply right at the connector.
+# If you do change the rate, verify rendering with tests/fluid_sweep_test.py
+# first and stay on the SSI grid noted above. If the backlight ever looks dim
+# for OTHER reasons, check in order: (1) the applet's lcd_brightness
+# (journalctl -u lcdstats | grep "LCD brightness"), (2) the PWM duty
+# (cat /sys/class/pwm/pwmchip0/pwm2/{duty_cycle,period}, want duty==period).
 SPI_FREQ_HZ = 10000000
 # SPI clock for the one-shot controller init sequence only (LCD_2inch4.Init).
 # The clock jumps back up to SPI_FREQ_HZ as soon as init completes, before
@@ -262,11 +272,12 @@ gps_collector = None
 repeater_collector = None
 sdr_wf = None
 disp = None
+map_tiles = None          # view 4 tile fetcher (see gpsMap.TileCache)
 
 
 def cleanup_and_exit(signum=None, frame=None):
     """Force peripherals to a safe state during service stop/shutdown."""
-    global case_fan, fan_tach, ipc_server, gps_collector, repeater_collector, sdr_wf, disp
+    global case_fan, fan_tach, ipc_server, gps_collector, repeater_collector, sdr_wf, disp, map_tiles
 
     if case_fan is not None:
         try:
@@ -308,6 +319,16 @@ def cleanup_and_exit(signum=None, frame=None):
             pass
         finally:
             repeater_collector = None
+
+    if map_tiles is not None:
+        # Stop the tile fetcher threads (and any in-flight HTTP request) with
+        # the applet, so a service restart does not leave downloaders running.
+        try:
+            map_tiles.stop()
+        except Exception:
+            pass
+        finally:
+            map_tiles = None
 
     if sdr_wf is not None:
         # Release the RTL-SDR dongle on shutdown so other programs can use it.
@@ -476,6 +497,19 @@ try:
     gps_collector = gpsStats.GPSStatisticsCollector()
     # View 2: openhop-repeater status (polls http://127.0.0.1:8000/api/stats).
     repeater_collector = repeaterStats.RepeaterStatisticsCollector()
+
+    # View 4: heading-up moving map (gpsMap.py). Tiles come from the local
+    # tile caches first and the network second, always on a background thread
+    # so a missing tile never stalls the SPI loop. The estimator turns ~1 Hz
+    # gpsd fixes into continuous motion; see gpsMap for the details.
+    MAP_LEFT = 4                     # inside the 5 px panel border
+    MAP_TOP = 46                     # below the two-line GPS status header
+    MAP_W = disp.width - 2 * MAP_LEFT
+    MAP_H = disp.height - MAP_TOP - 6
+    map_tiles = gpsMap.TileCache()
+    map_est = gpsMap.PositionEstimator()
+    map_zoom = gpsMap.ZoomController()
+    moving_map = gpsMap.MovingMap(map_tiles, MAP_W, MAP_H)
     battery_collector = None
     next_battery_init_attempt = 0.0
 
@@ -579,6 +613,24 @@ try:
                 sdr_wf.start()
         elif not sdr_wanted and sdr_wf.active:
             sdr_wf.stop()
+
+        # View 4 owns no hardware, but it must not download tiles for a screen
+        # nobody is looking at: the fetcher threads only run while it is shown.
+        map_wanted = (current_view == 4)
+        if map_wanted and not map_tiles.running:
+            map_tiles.start()
+        elif not map_wanted and map_tiles.running:
+            map_tiles.stop()
+
+        # Feed position/heading every loop even when the map is hidden, so
+        # opening the view shows a settled heading instead of one that has to
+        # converge in front of you.
+        if gps_collector.Connected and gps_collector.FixMode >= 2:
+            map_est.update(gps_collector.Latitude, gps_collector.Longitude,
+                           gps_collector.SpeedMPS, gps_collector.Track)
+            map_zoom.update(gps_collector.SpeedMPS,
+                            pos_error_m=gps_collector.PosErrorM,
+                            lat=gps_collector.Latitude)
 
         # Apply fluid events queued by applet clients (perturb / reset)
         for ev in ipc_server.drain_fluid_events():
@@ -939,6 +991,94 @@ try:
                 msg = sdr_wf.error or "acquiring..."
                 draw.text((LPad + 30, disp.height // 2), msg[:16], fill="RED", font=SmallFont)
 
+        elif current_view == 4:
+            # View 4: heading-up moving map. gpsMap does the tiles and the
+            # rotation; here we lay out the GPS status header, paste the map
+            # window, and draw the marker/scale bar on top. The vehicle marker
+            # is fixed at the centre of the screen — the map slides and swings
+            # underneath it, with the direction of travel always pointing up.
+            sample = map_est.sample()
+            zoom = map_zoom.zoom
+
+            # Three states, three words -- see gpsMap.gps_state_text. Keying the
+            # wording on `sample is not None` (as this did) made a live receiver
+            # that has not acquired satellites yet claim "No GPS", in red, on the
+            # same line that reported 19 satellites in view.
+            gps_fix_text, fix_color = gpsMap.gps_state_text(
+                gps_collector.Connected, gps_collector.FixMode,
+                gps_collector.FixText)
+
+            # Reported uncertainty, in metres, used twice: as "+/-Nft" in the
+            # header and as the blue disc on the map. One read of the property
+            # so the number and the circle can never disagree.
+            pos_error_m = (gps_collector.PosErrorM
+                           if gps_collector.Connected else 0.0)
+
+            # Render the map BEFORE writing the header: the tile field has to
+            # report what actually landed in this frame, and that is not known
+            # until the mosaic has been assembled.
+            map_info = None
+            if sample is not None:
+                map_img, map_info = moving_map.render(sample.lat, sample.lon,
+                                                      sample.heading, zoom)
+                image1.paste(map_img, (MAP_LEFT, MAP_TOP))
+
+                # Tell the fetcher which tile we are over so it pulls that one
+                # first and a ring around it, and drops tiles we drove past.
+                wx, wy = gpsMap.lonlat_to_world_px(sample.lat, sample.lon, zoom)
+                map_tiles.set_focus(zoom, int(wx // gpsMap.TILE_SIZE),
+                                    int(wy // gpsMap.TILE_SIZE))
+
+            # Header: line 1 fix / ground speed / heading (trailing H = the
+            # heading is being held because we are too slow for course over
+            # ground to mean anything); line 2 satellites, reported accuracy,
+            # zoom and tile state. Format lives in gpsMap so the preview tool
+            # cannot drift from it.
+            line1, line2 = gpsMap.map_header_lines(
+                gps_fix_text,
+                sample.speed_mps if sample else 0.0,
+                sample.heading if sample else None,
+                bool(sample and sample.heading_held),
+                gps_collector.SatsUsed if gps_collector.Connected else 0,
+                gps_collector.SatsVisible if gps_collector.Connected else 0,
+                pos_error_m,
+                zoom, online=map_tiles.online,
+                # In-flight jobs are not in len(queue); count them too or the
+                # header says nothing is happening during every download.
+                pending=map_tiles.pending + map_tiles.inflight,
+                position_ok=sample is not None,
+                tiles_have=map_info["tiles_have"] if map_info else None,
+                tiles_want=map_info["tiles_want"] if map_info else None)
+            draw.text((LPad, 6), line1, fill=fix_color, font=SmallFont)
+            draw.text((LPad, 6 + SmallFontSize + 1), line2,
+                      fill=(170, 170, 170), font=TinyFont)
+            draw.line([(0, MAP_TOP - 4), (240, MAP_TOP - 4)], fill=DividerColor, width=2)
+
+            # Battery, top-right: the one number on this screen that changes
+            # what you decide to do next, so it shows whether or not there is a
+            # fix. Draws nothing when the INA219 is absent -- an empty "0%" cell
+            # would read as a flat pack, which is the opposite of true.
+            gpsMap.draw_battery_readout(
+                draw, disp.width - LPad, 6,
+                battery_sample["percentage"] if battery_sample else None,
+                SmallFont)
+
+            if sample is None:
+                # Dark ground plus an explanation of WHICH kind of "no" this is
+                # (shared with the preview tool, like the overlay and header).
+                gpsMap.draw_no_position_note(
+                    draw, (MAP_LEFT, MAP_TOP, MAP_W, MAP_H),
+                    gps_collector.Connected,
+                    gps_collector.SatsUsed if gps_collector.Connected else 0,
+                    gps_collector.SatsVisible if gps_collector.Connected else 0,
+                    SmallFont, disp.width)
+            else:
+                # Marker, uncertainty disc, compass rose and scale bar (shared
+                # with the preview tool).
+                gpsMap.draw_map_overlay(draw, sample, map_info,
+                                        (MAP_LEFT, MAP_TOP, MAP_W, MAP_H), TinyFont,
+                                        image=image1, pos_error_m=pos_error_m)
+
         else:
             # Unknown view — draw a placeholder
             draw.text((LPad, drawpos), f"View {current_view}", fill="WHITE", font=FontBig)
@@ -966,13 +1106,14 @@ try:
                 disp.bl_DutyCycle(ipc_server.lcd_brightness)
                 last_lcd_brightness = ipc_server.lcd_brightness
         else:
-            tile = 32 if current_view == 1 else 16
+            tile = 32 if current_view in (1, 4) else 16
             for region in ChangedTileRegions(displayed_image, image1, tile):
                 left, top, right, bottom = region
                 ShowImageRegion(disp, image1.crop(region), left, top)
         displayed_image = image1
         
-        if current_view in (1, 3):
+        if current_view in (1, 3, 4):
+            # Animated views: no artificial pause — the SPI write is the pacing.
             time.sleep(FLUID_FRAME_INTERVAL_SECONDS)
         else:
             time.sleep(DISPLAY_POLL_INTERVAL_SECONDS)
