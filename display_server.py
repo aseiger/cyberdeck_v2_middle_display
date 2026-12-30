@@ -10,7 +10,7 @@ Client -> Server messages:
   {"type": "brightness",     "value": 75}   # main display brightness 0-100
   {"type": "lcd_brightness", "value": 75}   # SPI LCD backlight duty cycle 0-100
   {"type": "volume",         "value": 50}   # system volume 0-100
-  {"type": "view",           "value": 1}    # switch to screen view N (0=dashboard, 1=fluid, 2=repeater)
+  {"type": "view",           "value": 1}    # switch to screen view N (0=dashboard, 1=fluid, 2=SDR, 3=map)
   {"type": "fluid", "action": "perturb",
    "x":0.5, "y":0.7, "strength":600, "radius":40,
    "fx":0.0, "fy":-1.0, "dye":1.0}            # splash/jet into the fluid (view 1)
@@ -34,7 +34,7 @@ Client -> Server messages:
 
 Server -> Client messages (sent in response to get_status):
   {"type": "status", "brightness": 75, "lcd_brightness": 75, "volume": 50,
-   "view": 0, "views": ["Dashboard", "Fluid", "Repeater", "SDR", "Map"],
+   "view": 0, "views": ["Dashboard", "Fluid", "SDR", "Map"],
    "sdr": {"center_hz": 910525000, "gain_db": 25.0, "rate_sps": 2000000,
            "agc": false}}                        # SDR tuning state (null until
                                                  #   the daemon has reported it)
@@ -58,9 +58,8 @@ import threading
 VIEWS = [
     "Dashboard",  # 0: full dashboard (time, GPS, network, CPU, fan, battery)
     "Fluid",      # 1: live pixel fluid simulation
-    "Repeater",   # 2: openhop repeater status + packet feed
-    "SDR",        # 3: RTL-SDR spectrum waterfall (dongle open only while shown)
-    "Map",        # 4: heading-up moving map (tiles local-first, GPS-disciplined)
+    "SDR",        # 2: RTL-SDR spectrum waterfall (dongle open only while shown)
+    "Map",        # 3: heading-up moving map (tiles local-first, GPS-disciplined)
 ]
 
 SOCKET_PATH = "/tmp/lcdstats.sock"
@@ -140,7 +139,7 @@ class DisplayControlServer:
         return events
 
     def drain_sdr_events(self):
-        """Pop and return all pending SDR tuning events (view 3).
+        """Pop and return all pending SDR tuning events (view 2).
 
         Called by the render loop; returns a list of event dicts, each with
         an ``action`` key ("tune" + delta_hz / "gain" + delta_db).  The daemon
@@ -327,7 +326,7 @@ class DisplayControlServer:
             logger.debug("Fluid event -> %s", event.get("action"))
 
         elif msg_type == "sdr":
-            # SDR tuning request (view 3).  Queued like fluid events; the
+            # SDR tuning request (view 2).  Queued like fluid events; the
             # render loop applies it to the waterfall (live if the dongle is
             # open, otherwise on the next open).
             event = {k: v for k, v in msg.items() if k != "type"}

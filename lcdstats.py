@@ -22,7 +22,6 @@ import systemStats
 import batteryStats
 import gpsStats
 import gpsMap
-import repeaterStats
 import display_server
 from pixfluid import PixFluid
 import sdr_waterfall
@@ -42,30 +41,6 @@ def SOCColor(pct: float):
     """Deck-wide state-of-charge ramp. Lives in gpsMap so the map header's
     battery widget and this dashboard row cannot drift apart."""
     return gpsMap.soc_color(pct)
-
-
-def FormatUptime(seconds: float):
-    """Compact d/h/m uptime string for the repeater view."""
-    seconds = int(max(0, seconds))
-    days, rem = divmod(seconds, 86400)
-    hours, rem = divmod(rem, 3600)
-    minutes = rem // 60
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    return f"{minutes}m"
-
-def PacketAge(seconds: float):
-    """Compact 'how long ago' string for the repeater packet feed."""
-    seconds = int(max(0, seconds))
-    if seconds < 5:
-        return "now"
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    return f"{seconds // 3600}h"
 
 
 def ChangedTileRegions(previous_image, current_image, tile_size=16):
@@ -269,15 +244,14 @@ case_fan = None
 fan_tach = None
 ipc_server = None
 gps_collector = None
-repeater_collector = None
 sdr_wf = None
 disp = None
-map_tiles = None          # view 4 tile fetcher (see gpsMap.TileCache)
+map_tiles = None          # view 3 tile fetcher (see gpsMap.TileCache)
 
 
 def cleanup_and_exit(signum=None, frame=None):
     """Force peripherals to a safe state during service stop/shutdown."""
-    global case_fan, fan_tach, ipc_server, gps_collector, repeater_collector, sdr_wf, disp, map_tiles
+    global case_fan, fan_tach, ipc_server, gps_collector, sdr_wf, disp, map_tiles
 
     if case_fan is not None:
         try:
@@ -311,14 +285,6 @@ def cleanup_and_exit(signum=None, frame=None):
             pass
         finally:
             gps_collector = None
-
-    if repeater_collector is not None:
-        try:
-            repeater_collector.stop()
-        except Exception:
-            pass
-        finally:
-            repeater_collector = None
 
     if map_tiles is not None:
         # Stop the tile fetcher threads (and any in-flight HTTP request) with
@@ -495,10 +461,7 @@ try:
     
     collector = systemStats.SystemStatisticsCollector()
     gps_collector = gpsStats.GPSStatisticsCollector()
-    # View 2: openhop-repeater status (polls http://127.0.0.1:8000/api/stats).
-    repeater_collector = repeaterStats.RepeaterStatisticsCollector()
-
-    # View 4: heading-up moving map (gpsMap.py). Tiles come from the local
+    # View 3: heading-up moving map (gpsMap.py). Tiles come from the local
     # tile caches first and the network second, always on a background thread
     # so a missing tile never stalls the SPI loop. The estimator turns ~1 Hz
     # gpsd fixes into continuous motion; see gpsMap for the details.
@@ -603,10 +566,10 @@ try:
         # Sync active view
         current_view = ipc_server.current_view
 
-        # View 3 owns the RTL-SDR dongle exclusively while active: open on
+        # View 2 owns the RTL-SDR dongle exclusively while active: open on
         # entry (retrying at most once a second if another program holds it),
         # close on exit so other programs get it back immediately.
-        sdr_wanted = (current_view == 3)
+        sdr_wanted = (current_view == 2)
         if sdr_wanted and not sdr_wf.active:
             if now - sdr_last_open_try > 1.0:
                 sdr_last_open_try = now
@@ -614,9 +577,9 @@ try:
         elif not sdr_wanted and sdr_wf.active:
             sdr_wf.stop()
 
-        # View 4 owns no hardware, but it must not download tiles for a screen
+        # View 3 owns no hardware, but it must not download tiles for a screen
         # nobody is looking at: the fetcher threads only run while it is shown.
-        map_wanted = (current_view == 4)
+        map_wanted = (current_view == 3)
         if map_wanted and not map_tiles.running:
             map_tiles.start()
         elif not map_wanted and map_tiles.running:
@@ -856,119 +819,7 @@ try:
             image1 = fluid.render(background_image)
 
         elif current_view == 2:
-            # View 2: openhop-repeater live status (polls /api/stats and
-            # /api/recent_packets on a background thread — see repeaterStats.py).
-            # Green dot = service up, yellow = radio degraded, red = down/disabled.
-            draw.text((LPad, drawpos), "MC Repeater", fill="WHITE", font=FontBig)
-
-            if repeater_collector.Connected:
-                _radio_status = repeater_collector.RadioStatus
-                if _radio_status == "degraded":
-                    status_color = "YELLOW"
-                elif _radio_status == "disabled":
-                    status_color = "RED"
-                else:
-                    status_color = "GREEN"
-            else:
-                status_color = "RED"
-            dot_x = disp.width - LPad - 10
-            dot_y = drawpos + (FontBigSize - 8) // 2
-            draw.ellipse([dot_x, dot_y, dot_x + 8, dot_y + 8], fill=status_color)
-
-            drawpos = drawpos + FontBigSize + TextPadding
-            drawpos = drawpos + DividerHeight
-            draw.line([(0, drawpos), (240, drawpos)], fill=DividerColor, width=DividerHeight)
-
-            if not repeater_collector.Connected:
-                # Service down — the collector keeps retrying in the background.
-                if repeater_collector.AuthFailed:
-                    draw.text((LPad, drawpos + 80), "AUTH FAILED", fill="RED", font=Font)
-                    draw.text((LPad, drawpos + 115), "no valid API token",
-                              fill="YELLOW", font=TinyFont)
-                    draw.text((LPad, drawpos + 132), "set REPEATER_API_KEY env or file",
-                              fill="CYAN", font=TinyFont)
-                else:
-                    draw.text((LPad, drawpos + 80), "SERVICE DOWN", fill="RED", font=Font)
-                    draw.text((LPad, drawpos + 115),
-                              f"polling http://127.0.0.1:{repeaterStats.REPEATER_API_PORT}",
-                              fill="YELLOW", font=TinyFont)
-            else:
-                # Node name + local hash (one line; the LCD clips past x=240)
-                node_name = repeater_collector.NodeName[:18] or "?"
-                local_hash = repeater_collector.LocalHash
-                if local_hash:
-                    draw.text((LPad, drawpos), f"{node_name}  #{local_hash[:16]}",
-                              fill="GREEN", font=SmallFont)
-                else:
-                    draw.text((LPad, drawpos), node_name, fill="GREEN", font=SmallFont)
-                drawpos = drawpos + SmallFontSize + TextPadding
-
-                # RX / TX totals with rolling per-hour rates (one line)
-                rx_text = f"RX {repeater_collector.RxCount} (+{int(repeater_collector.RxPerHour)}/h)"
-                tx_text = f"TX {repeater_collector.TxCount}"
-                draw.text((LPad, drawpos), rx_text[:20], fill="GREEN", font=SmallFont)
-                draw.text((LPad + 130, drawpos), tx_text[:14], fill="CYAN", font=SmallFont)
-                drawpos = drawpos + SmallFontSize + TextPadding
-
-                # Mode / noise floor / airtime (one line)
-                mode = repeater_collector.Mode
-                mode_color = {"forward": "GREEN", "monitor": "YELLOW"}.get(mode, "RED")
-                noise_floor = repeater_collector.NoiseFloorDbm
-                nf_text = "--" if noise_floor is None else f"{noise_floor:.0f}dBm"
-                airtime_pct = repeater_collector.AirtimeUtilizationPct
-                draw.text((LPad, drawpos), mode or "?", fill=mode_color, font=SmallFont)
-                draw.text((LPad + 78, drawpos), nf_text, fill="CYAN", font=SmallFont)
-                draw.text((LPad + 150, drawpos), f"{airtime_pct:.0f}%",
-                          fill=RedGreenColorScale(airtime_pct), font=SmallFont)
-                drawpos = drawpos + SmallFontSize + TextPadding
-
-                # --- Live packet feed (the main event) -------------------
-                drawpos = drawpos + DividerHeight
-                draw.line([(0, drawpos), (240, drawpos)], fill=DividerColor, width=DividerHeight)
-
-                packets = repeater_collector.RecentPackets
-                now_ts = time.time()
-
-                # Recent adverts: count in the last 10 min + newest one's src.
-                recent_adverts = [p for p in packets
-                                  if p["type_name"] == "ADVERT"
-                                  and (now_ts - p["timestamp"]) <= 600]
-                if recent_adverts:
-                    newest_adv = recent_adverts[0]
-                    adv_text = f"{len(recent_adverts)} last 10m, {newest_adv['src_hash']}→{newest_adv['dst_hash']}"
-                else:
-                    adv_text = "none in last 10m"
-                draw.text((LPad, drawpos), "Advert:", fill="YELLOW", font=SmallFont)
-                draw.text((LPad + 56, drawpos), adv_text[:24], fill="GREEN", font=SmallFont)
-                drawpos = drawpos + SmallFontSize + TextPadding
-
-                # Newest-first feed: src→dst TYPE ROUTE rssi age. Dropped
-                # packets show DROP in red; duplicates are dimmed grey.
-                for p in packets[:8]:
-                    if p["drop_reason"]:
-                        tail = "DROP"
-                    elif p["rssi"] is not None:
-                        tail = f"{p['rssi']}dBm"
-                    else:
-                        tail = ""
-                    line = f"{p['src_hash']}→{p['dst_hash']} {p['type_name']} {p['route_name']}"
-                    if tail:
-                        line += f" {tail}"
-                    line += f" {PacketAge(now_ts - p['timestamp'])}"
-                    if p["drop_reason"]:
-                        color = "RED"
-                    elif p["is_duplicate"]:
-                        color = (120, 120, 120)
-                    else:
-                        color = "GREEN"
-                    draw.text((LPad, drawpos), line[:34], fill=color, font=TinyFont)
-                    drawpos = drawpos + TinyFontSize + TextPadding
-
-                if not packets:
-                    draw.text((LPad, drawpos), "no packets yet", fill="CYAN", font=TinyFont)
-
-        elif current_view == 3:
-            # View 3: RTL-SDR spectrum waterfall.  The reader thread owns all
+            # View 2: RTL-SDR spectrum waterfall.  The reader thread owns all
             # USB/FFT work; here we only blit the latest frame + a header.
             draw.text((LPad, drawpos), "SDR", fill="WHITE", font=FontBig)
 
@@ -991,8 +842,8 @@ try:
                 msg = sdr_wf.error or "acquiring..."
                 draw.text((LPad + 30, disp.height // 2), msg[:16], fill="RED", font=SmallFont)
 
-        elif current_view == 4:
-            # View 4: heading-up moving map. gpsMap does the tiles and the
+        elif current_view == 3:
+            # View 3: heading-up moving map. gpsMap does the tiles and the
             # rotation; here we lay out the GPS status header, paste the map
             # window, and draw the marker/scale bar on top. The vehicle marker
             # is fixed at the centre of the screen — the map slides and swings
@@ -1106,13 +957,13 @@ try:
                 disp.bl_DutyCycle(ipc_server.lcd_brightness)
                 last_lcd_brightness = ipc_server.lcd_brightness
         else:
-            tile = 32 if current_view in (1, 4) else 16
+            tile = 32 if current_view in (1, 3) else 16
             for region in ChangedTileRegions(displayed_image, image1, tile):
                 left, top, right, bottom = region
                 ShowImageRegion(disp, image1.crop(region), left, top)
         displayed_image = image1
         
-        if current_view in (1, 3, 4):
+        if current_view in (1, 2, 3):
             # Animated views: no artificial pause — the SPI write is the pacing.
             time.sleep(FLUID_FRAME_INTERVAL_SECONDS)
         else:

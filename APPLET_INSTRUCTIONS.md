@@ -37,7 +37,8 @@ the available screens: each status message advertises them in the `views`
 field (array of names, position == index). Currently defined views:
 - **0** — Full dashboard (time, GPS, network, CPU, memory, disk, fan, battery)
 - **1** — Live fluid simulation (pour/pool, runs in real time)
-- **2** — openhop repeater status + live packet feed
+- **2** — RTL-SDR spectrum waterfall
+- **3** — Heading-up moving map
 
 View values outside the registered range are clamped to the nearest valid one.
 
@@ -107,7 +108,7 @@ Request current state from the server.
 
 ```json
 {"type": "status", "brightness": 75.0, "lcd_brightness": 75.0, "volume": 50.0,
- "view": 0, "views": ["Dashboard", "Fluid", "Repeater", "SDR"],
+ "view": 0, "views": ["Dashboard", "Fluid", "SDR", "Map"],
  "sdr": {"center_hz": 910525000, "gain_db": 25.0, "rate_sps": 2000000,
          "agc": false}}
 ```
@@ -152,7 +153,7 @@ The server also sends an initial `status` response automatically when a new clie
 - Each click advances to the next view, wrapping around the **server-reported** screen list (`views`): 0 → 1 → … → N-1 → 0 ...
 - Sends `{"type": "view", "value": <new_view>}\n` on each click
 - After **each** cycle click, re-request `get_status` and refresh the available-screens list (count + names) — the server is the source of truth, so newly added screens show up without restarting the applet
-- Button label should use the screen name from the daemon's registry for the current view (e.g. "Dashboard" → "Fluid" → "Repeater")
+- Button label should use the screen name from the daemon's registry for the current view (e.g. "Dashboard" → "Fluid" → "SDR" → "Map")
 - On connect, reads `view` and `views` from status so the button state is correct
 
 ### Connection Handling
